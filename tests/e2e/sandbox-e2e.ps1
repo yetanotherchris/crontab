@@ -169,5 +169,4 @@ finally {
     $summary | ConvertTo-Json -Depth 5 | Set-Content -Path $resultsFile -Encoding UTF8
     Log "Finished: $passed/$($tests.Count) passed, $failed failed."
     Set-Content -Path $doneFlag -Value 'done' -Encoding ASCII
-    Start-Process -FilePath 'shutdown.exe' -ArgumentList '/s /t 2' -NoNewWindow
 }

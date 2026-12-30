@@ -15,8 +15,10 @@ if (-not $sandboxCmd) {
     throw "Windows Sandbox (WindowsSandbox.exe) is not installed or not on PATH. Enable the 'Windows Sandbox' optional Windows feature to run E2E tests."
 }
 
+$sandboxProcessNames = @('WindowsSandboxRemoteSession', 'WindowsSandboxClient', 'WindowsSandbox')
+
 # Refuse to run if another Windows Sandbox instance is already active
-if (Get-Process -Name 'WindowsSandboxClient', 'WindowsSandbox' -ErrorAction SilentlyContinue) {
+if (Get-Process -Name $sandboxProcessNames -ErrorAction SilentlyContinue) {
     throw "A Windows Sandbox instance is already running. Close it before running the E2E tests."
 }
 
@@ -84,8 +86,8 @@ try {
         Start-Sleep -Seconds 2
     }
 
-    # Wait briefly for graceful shutdown after sandbox-e2e.ps1 runs shutdown.exe
-    Start-Sleep -Seconds 3
+    # Give guest a moment to finish flushing files before host closes the sandbox
+    Start-Sleep -Seconds 1
 
     if (Test-Path $logFile) {
         Write-Host ""
@@ -113,7 +115,7 @@ try {
 }
 finally {
     if ($launchedSandbox) {
-        Get-Process -Name 'WindowsSandboxClient', 'WindowsSandbox' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name $sandboxProcessNames -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 2
     }
     if (Test-Path $stagingDir) {
