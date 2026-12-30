@@ -14,7 +14,7 @@
 
     <!-- Main Application -->
     <PackageVersion Include="GitVersion.MsBuild" Version="6.2.0" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
     <PackageVersion Include="Spectre.Console" Version="0.50.0" />
     <PackageVersion Include="System.CommandLine" Version="2.0.0-beta4.22272.1" />
     <PackageVersion Include="TaskScheduler" Version="2.12.0" />
