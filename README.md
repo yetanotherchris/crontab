@@ -1,12 +1,14 @@
 # crontab
 
-A .NET 11 command-line tool that brings Unix `crontab` functionality to Windows Task Scheduler. It runs as your user, prompting for credentials, to ensure no popup terminal windows are generated which task scheduler unavoidably generates for logged-in user tasks.
+A .NET 11 command-line tool that brings Unix `crontab` functionality to Windows Task Scheduler. Tasks run non-interactively with hidden windows (no flashing terminal popups). By default, tasks use S4U authentication (no password required; requires running `crontab` as Administrator), with optional `@user` password authentication via Windows Credential Manager for jobs that need mapped drives or UNC shares.
 
 ## Features
 
 - Uses standard `crontab -l`, `crontab -e`, `crontab -r` commands
-- Supports standard 5-field cron expressions (`* * * * *`)
-- File-based editing with automatic sync to Windows Task Scheduler
+- Supports standard 5-field cron expressions (`* * * * *`) and shorthand schedules (`@reboot`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`)
+- Optional `@log` keyword to capture stdout/stderr to `%USERPROFILE%\.crontab\logs\`
+- Optional `@user` keyword for password-based tasks that access authenticated network resources (mapped drives, UNC paths)
+- File-based editing with automatic sync to Windows Task Scheduler (`\Crontab` folder)
 - Stores crontab at `%USERPROFILE%\.crontab\crontab`
 
 ## Installation
@@ -20,42 +22,37 @@ scoop install crontab
 
 ## Usage
 
+> **Note:** S4U authentication (default) requires running `crontab` from an elevated (Administrator) terminal.
+
 ### List your crontab
 
-```bash
+```powershell
 crontab -l
 ```
 
-Output:
-```
-# Crontab file for Windows Task Scheduler
-# Format: minute hour day month day-of-week command [arguments...]
-
-0 9 * * * C:\scripts\backup.bat
-*/15 * * * * powershell.exe -File C:\scripts\check.ps1
-0 2 * * 1 C:\scripts\weekly-backup.bat
-```
+Displays your crontab entries followed by a `Task Execution History` table showing each task's status, last run time, and next run time.
 
 ### Edit your crontab
 
-```bash
+```powershell
 crontab -e
 ```
 
-Opens your crontab file in an editor. Uses `VISUAL` or `EDITOR` environment variable if set, otherwise defaults to notepad. Changes are synchronized with Windows Task Scheduler when you save and close.
+Opens your crontab file in an editor (`VISUAL`, `EDITOR`, or `notepad.exe`). Changes are validated and synchronized with Windows Task Scheduler when you save and close.
 
 ### Remove your crontab
 
-```bash
+```powershell
 crontab -r
+crontab -r -y   # skip confirmation prompt
 ```
 
-Removes your crontab file and all associated scheduled tasks.
+Prompts for confirmation (unless `-y` / `--yes` is passed), then removes all associated scheduled tasks and deletes your crontab file.
 
 ## Crontab File Format
 
 ```
-* * * * * command
+* * * * * [@log] [@user] command [arguments...]
 │ │ │ │ │
 │ │ │ │ └─ day of week (0–7, 0 and 7 = Sunday)
 │ │ │ └─── month (1–12)
@@ -70,25 +67,34 @@ Special characters:
 - `n-m` - Range (e.g., `1-5` = Monday through Friday)
 - `n,m` - List (e.g., `1,15` = 1st and 15th)
 
+Shorthands:
+- `@reboot`, `@logon`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`
+
+Keywords:
+- `@log` - Capture stdout/stderr to `%USERPROFILE%\.crontab\logs\<task>.log`
+- `@user` - Use password-based Task Scheduler logon (stored in Windows Credential Manager) for mapped drives and UNC shares
+
 Examples:
-- `0 9 * * *` - Every day at 9:00 AM
-- `*/15 * * * *` - Every 15 minutes
-- `0 0 * * 0` - Every Sunday at midnight
-- `30 14 1 * *` - At 2:30 PM on the 1st of every month
-- `0 9 * * 1-5` - Weekdays at 9:00 AM
-- `0 */2 * * *` - Every 2 hours
+```cron
+0 9 * * * C:\scripts\backup.bat
+*/15 * * * * @log powershell.exe -File C:\scripts\check.ps1
+0 0,12 * * * "C:\Program Files\MyApp\sync.exe" --mode "fast"
+0 2 * * * @log @user robocopy C:\important \\server\backups /MIR
+@daily C:\scripts\nightly.bat
+```
+
+## Development
 
 ### Build from source
 
-```bash
+```powershell
 dotnet build
-dotnet publish -c Release
+dotnet test
+dotnet publish src/Crontab.csproj -c Release -r win-x64 --self-contained true
 ```
 
 ### Run directly
 
-```bash
-dotnet run -- crontab [options]
+```powershell
+dotnet run --project src -- [options]
 ```
-
-## Design decisions

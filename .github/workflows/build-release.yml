@@ -2,13 +2,23 @@ name: Build and Create Release
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
+    branches:
+      - main
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      semVer: ${{ steps.gitversion.outputs.semVer }}
 
     steps:
       - name: Checkout
@@ -26,8 +36,9 @@ jobs:
         uses: gittools/actions/gitversion/execute@v3
 
       - name: Display GitVersion outputs
-        run: |
-          echo "SemVer: ${{ steps.gitversion.outputs.semVer }}"
+        env:
+          SEMVER: ${{ steps.gitversion.outputs.semVer }}
+        run: echo "SemVer: $env:SEMVER"
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -41,16 +52,18 @@ jobs:
         run: dotnet build crontab.sln -c Release --no-restore
 
       - name: Run tests
-        run: dotnet test tests/crontab.Tests.csproj -c Release --no-build --verbosity normal
+        run: dotnet test tests/Crontab.Tests.csproj -c Release --no-build --verbosity normal
 
       - name: Publish
-        run: dotnet publish src/Crontab.csproj -c Release -r win-x64 -p:Version=${{ steps.gitversion.outputs.semVer }} --self-contained true -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false
+        env:
+          SEMVER: ${{ steps.gitversion.outputs.semVer }}
+        run: dotnet publish src/Crontab.csproj -c Release -r win-x64 -p:Version=$env:SEMVER --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: win-x64
-          path: src/bin/Release/net11.0/win-x64/publish/crontab.exe
+          path: src/bin/Release/net11.0-windows/win-x64/publish/crontab.exe
 
   release:
     needs: build
@@ -65,15 +78,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v3
-        with:
-          versionSpec: '6.2.0'
-
-      - name: Determine Version
-        id: gitversion
-        uses: gittools/actions/gitversion/execute@v3
-
       - name: Download win-x64 artifact
         uses: actions/download-artifact@v4
         with:
@@ -82,14 +86,15 @@ jobs:
 
       - name: Rename artifacts with version
         shell: pwsh
+        env:
+          SEMVER: ${{ needs.build.outputs.semVer }}
         run: |
-          $version = "${{ steps.gitversion.outputs.semVer }}"
-          Move-Item -Path "./artifacts/win-x64/crontab.exe" -Destination "./artifacts/crontab-v$version-win-x64.exe"
+          Move-Item -Path "./artifacts/win-x64/crontab.exe" -Destination "./artifacts/crontab-v$($env:SEMVER)-win-x64.exe"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ./artifacts/crontab-v${{ steps.gitversion.outputs.semVer }}-*
+          files: ./artifacts/crontab-v${{ needs.build.outputs.semVer }}-*
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -102,12 +107,24 @@ jobs:
 
       - name: Update scoop manifest
         shell: pwsh
+        env:
+          SEMVER: ${{ needs.build.outputs.semVer }}
         run: |
-          $version = "${{ steps.gitversion.outputs.semVer }}"
-          ./updatescoop.ps1 -Version $version
+          ./updatescoop.ps1 -Version $env:SEMVER
 
       - name: Commit and push scoop manifest
+        shell: pwsh
+        env:
+          SEMVER: ${{ needs.build.outputs.semVer }}
         run: |
           git add crontab.json
-          git diff --staged --quiet || git commit -m "Update scoop manifest for v${{ steps.gitversion.outputs.semVer }}"
-          git push origin main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --staged --quiet
+          if ($LASTEXITCODE -eq 1) {
+            git commit -m "Update scoop manifest for v$env:SEMVER"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin main
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }

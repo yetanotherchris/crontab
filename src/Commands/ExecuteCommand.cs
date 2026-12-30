@@ -1,78 +1,49 @@
-using System.CommandLine;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Crontab.Services;
 
 namespace Crontab.Commands;
 
-public class ExecuteCommand
+public partial class ExecuteCommand
 {
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetConsoleWindow();
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
     private const int SW_HIDE = 0;
+    private const long DefaultMaxLogFileBytes = 5 * 1024 * 1024; // 5 MB rotation threshold
 
-    public Option<string?> CreateExecuteOption()
-    {
-        return new Option<string?>(
-            aliases: new[] { "--command", "-c" },
-            description: "Execute a command with hidden window (internal use by Task Scheduler)");
-    }
+    [LibraryImport("kernel32.dll")]
+    private static partial IntPtr GetConsoleWindow();
 
-    public Option<string?> CreateLogFileOption()
-    {
-        return new Option<string?>(
-            aliases: new[] { "--log-file" },
-            description: "Log file path for command execution");
-    }
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-    public void ExecuteTask(string command, string? logFile)
+    public async Task<int> ExecuteTaskAsync(string command, string? logFile, bool hideConsoleWindow = true, CancellationToken cancellationToken = default)
     {
-        // Hide the console window when running as a scheduled task
-        // This prevents crontab.exe from showing a terminal window
-        var consoleWindow = GetConsoleWindow();
-        if (consoleWindow != IntPtr.Zero)
+        if (hideConsoleWindow)
         {
-            ShowWindow(consoleWindow, SW_HIDE);
+            var consoleWindow = GetConsoleWindow();
+            if (consoleWindow != IntPtr.Zero)
+            {
+                ShowWindow(consoleWindow, SW_HIDE);
+            }
         }
 
         try
         {
-            // Check if command is base64 encoded (starts with "base64:")
-            if (command.StartsWith("base64:", StringComparison.OrdinalIgnoreCase))
+            var (executable, arguments) = DecodeCommand(command);
+            if (string.IsNullOrWhiteSpace(executable))
             {
-                var base64String = command.Substring(7);
-                var bytes = Convert.FromBase64String(base64String);
-                command = System.Text.Encoding.UTF8.GetString(bytes);
+                return 1;
             }
-
-            // Split command into executable and arguments
-            var parts = SplitCommandLine(command);
-            if (parts.Length == 0)
-            {
-                Environment.Exit(1);
-                return;
-            }
-
-            var executable = parts[0];
-            var arguments = parts.Length > 1 ? string.Join(" ", parts.Skip(1)) : null;
-
-            var exitCode = 0;
 
             if (!string.IsNullOrWhiteSpace(logFile))
             {
-                // Execute with logging
-                exitCode = ExecuteWithLogging(executable, arguments, logFile);
-            }
-            else
-            {
-                // Execute without logging
-                exitCode = ExecuteHidden(executable, arguments);
+                return await ExecuteWithLoggingAsync(executable, arguments, logFile, cancellationToken);
             }
 
-            Environment.Exit(exitCode);
+            return await ExecuteHiddenAsync(executable, arguments, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -81,7 +52,7 @@ public class ExecuteCommand
                 try
                 {
                     var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                    PrependToFile(logFile, $"[{timestamp}] Fatal error: {ex.Message}\n");
+                    await AppendToFileAsync(logFile, $"[{timestamp}] Fatal error: {ex.Message}{Environment.NewLine}", cancellationToken: cancellationToken);
                 }
                 catch
                 {
@@ -89,50 +60,56 @@ public class ExecuteCommand
                 }
             }
 
-            // Exit with error code
-            Environment.Exit(1);
+            return 1;
         }
     }
 
-    private string[] SplitCommandLine(string commandLine)
+    internal static (string Executable, string? Arguments) DecodeCommand(string command)
     {
-        var parts = new List<string>();
-        var current = new System.Text.StringBuilder();
-        var inQuotes = false;
-
-        for (int i = 0; i < commandLine.Length; i++)
+        var decoded = command;
+        if (command.StartsWith("base64:", StringComparison.OrdinalIgnoreCase))
         {
-            var c = commandLine[i];
+            var bytes = Convert.FromBase64String(command[7..]);
+            decoded = Encoding.UTF8.GetString(bytes);
+        }
 
-            if (c == '"')
+        // Structured JSON payload: {"c":"executable","a":"arguments"}
+        if (decoded.Length > 0 && decoded[0] == '{')
+        {
+            try
             {
-                inQuotes = !inQuotes;
-            }
-            else if (c == ' ' && !inQuotes)
-            {
-                if (current.Length > 0)
+                var payload = JsonSerializer.Deserialize<CommandPayload>(decoded);
+                if (payload != null && !string.IsNullOrWhiteSpace(payload.Command))
                 {
-                    parts.Add(current.ToString());
-                    current.Clear();
+                    return (payload.Command, string.IsNullOrWhiteSpace(payload.Arguments) ? null : payload.Arguments);
                 }
             }
-            else
+            catch (JsonException)
             {
-                current.Append(c);
+                // Fall through to plain command-line parsing for legacy payloads
             }
         }
 
-        if (current.Length > 0)
-        {
-            parts.Add(current.ToString());
-        }
-
-        return parts.ToArray();
+        var (executable, arguments) = CrontabService.SplitExecutableAndArguments(decoded);
+        return (executable, string.IsNullOrWhiteSpace(arguments) ? null : arguments);
     }
 
-    private int ExecuteWithLogging(string command, string? arguments, string logFile)
+    internal static string EncodeCommand(string executable, string? arguments)
     {
-        var logBuilder = new System.Text.StringBuilder();
+        var payload = new CommandPayload
+        {
+            Command = executable,
+            Arguments = arguments ?? string.Empty
+        };
+
+        var json = JsonSerializer.Serialize(payload);
+        var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+        return $"base64:{base64}";
+    }
+
+    private static async Task<int> ExecuteWithLoggingAsync(string command, string? arguments, string logFile, CancellationToken cancellationToken)
+    {
+        var logBuilder = new StringBuilder();
         var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
         var displayCommand = string.IsNullOrWhiteSpace(arguments)
             ? command
@@ -150,21 +127,23 @@ public class ExecuteCommand
             if (process == null)
             {
                 logBuilder.AppendLine($"[{timestamp}] Error: Failed to start process");
-                PrependToFile(logFile, logBuilder.ToString());
+                await AppendToFileAsync(logFile, logBuilder.ToString(), cancellationToken: cancellationToken);
                 return 1;
             }
 
-            // Read output
-            var output = process.StandardOutput.ReadToEnd();
-            var errorOutput = process.StandardError.ReadToEnd();
+            // Read stdout and stderr concurrently to avoid pipe-buffer deadlock
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            await Task.WhenAll(stdoutTask, stderrTask);
+            await process.WaitForExitAsync(cancellationToken);
 
-            process.WaitForExit();
+            var output = stdoutTask.Result;
+            var errorOutput = stderrTask.Result;
 
-            // Log output
             if (!string.IsNullOrWhiteSpace(output))
             {
                 logBuilder.Append(output);
-                if (!output.EndsWith("\n"))
+                if (!output.EndsWith('\n'))
                 {
                     logBuilder.AppendLine();
                 }
@@ -173,7 +152,7 @@ public class ExecuteCommand
             if (!string.IsNullOrWhiteSpace(errorOutput))
             {
                 logBuilder.Append(errorOutput);
-                if (!errorOutput.EndsWith("\n"))
+                if (!errorOutput.EndsWith('\n'))
                 {
                     logBuilder.AppendLine();
                 }
@@ -182,21 +161,19 @@ public class ExecuteCommand
             timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
             logBuilder.AppendLine($"[{timestamp}] Completed with exit code: {process.ExitCode}");
 
-            // Prepend all logs at once
-            PrependToFile(logFile, logBuilder.ToString());
-
+            await AppendToFileAsync(logFile, logBuilder.ToString(), cancellationToken: cancellationToken);
             return process.ExitCode;
         }
         catch (Exception ex)
         {
             timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
             logBuilder.AppendLine($"[{timestamp}] Error: {ex.Message}");
-            PrependToFile(logFile, logBuilder.ToString());
+            await AppendToFileAsync(logFile, logBuilder.ToString(), cancellationToken: cancellationToken);
             return 1;
         }
     }
 
-    private int ExecuteHidden(string command, string? arguments)
+    private static async Task<int> ExecuteHiddenAsync(string command, string? arguments, CancellationToken cancellationToken)
     {
         var psi = CreateProcessStartInfo(command, arguments);
 
@@ -206,30 +183,70 @@ public class ExecuteCommand
             return 1;
         }
 
-        process.WaitForExit();
+        await process.WaitForExitAsync(cancellationToken);
         return process.ExitCode;
     }
 
-    private void PrependToFile(string filePath, string content)
+    internal static async Task AppendToFileAsync(
+        string filePath,
+        string content,
+        long maxLogFileBytes = DefaultMaxLogFileBytes,
+        CancellationToken cancellationToken = default)
     {
-        string existingContent = string.Empty;
-
-        if (File.Exists(filePath))
+        var directory = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(directory))
         {
-            existingContent = File.ReadAllText(filePath);
+            Directory.CreateDirectory(directory);
         }
 
-        File.WriteAllText(filePath, content + existingContent);
+        // Rotate log if it exceeds maxLogFileBytes (guarded against TOCTOU races)
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (info.Exists && info.Length >= maxLogFileBytes)
+            {
+                File.Move(filePath, filePath + ".old", overwrite: true);
+            }
+        }
+        catch (IOException)
+        {
+            // Ignore rotation contention or concurrent move; proceed with append
+        }
+
+        const int maxRetries = 5;
+        for (int attempt = 0; attempt < maxRetries; attempt++)
+        {
+            try
+            {
+                await using var stream = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 4096, useAsync: true);
+                await using var writer = new StreamWriter(stream, Encoding.UTF8);
+                await writer.WriteAsync(content.AsMemory(), cancellationToken);
+                return;
+            }
+            catch (IOException) when (attempt < maxRetries - 1)
+            {
+                await Task.Delay(50 * (attempt + 1), cancellationToken);
+            }
+        }
     }
 
-    private ProcessStartInfo CreateProcessStartInfo(string command, string? arguments)
+    private static ProcessStartInfo CreateProcessStartInfo(string command, string? arguments)
     {
         return new ProcessStartInfo
         {
             FileName = command,
-            Arguments = arguments,
+            Arguments = arguments ?? string.Empty,
             UseShellExecute = false,
             CreateNoWindow = true
         };
+    }
+
+    private sealed class CommandPayload
+    {
+        [JsonPropertyName("c")]
+        public string Command { get; set; } = string.Empty;
+
+        [JsonPropertyName("a")]
+        public string Arguments { get; set; } = string.Empty;
     }
 }

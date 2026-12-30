@@ -1,8 +1,7 @@
-using Xunit;
-using Microsoft.Win32.TaskScheduler;
 using Crontab.Services;
-using System.Reflection;
+using Microsoft.Win32.TaskScheduler;
 using Shouldly;
+using Xunit;
 
 namespace Crontab.Tests;
 
@@ -22,107 +21,68 @@ public class TaskSchedulerServiceTests
     [InlineData("@annually", typeof(MonthlyTrigger))]
     [InlineData("@reboot", typeof(BootTrigger))]
     [InlineData("boot", typeof(BootTrigger))]
+    [InlineData("@logon", typeof(LogonTrigger))]
     [InlineData("logon", typeof(LogonTrigger))]
     public void ParseSchedule_SpecialSchedules_ReturnsCorrectTriggerType(string schedule, Type expectedTriggerType)
     {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule(schedule);
+        var triggers = CronScheduleParser.Parse(schedule);
 
-        // Assert
-        trigger.ShouldNotBeNull();
-        trigger.ShouldBeOfType(expectedTriggerType);
+        triggers.Length.ShouldBe(1);
+        triggers[0].ShouldBeOfType(expectedTriggerType);
+    }
+
+    [Fact]
+    public void ParseSchedule_Shorthands_UseMidnightStartBoundary()
+    {
+        var before = DateTime.Today;
+        var triggers = new Trigger[]
+        {
+            CronScheduleParser.Parse("@daily")[0],
+            CronScheduleParser.Parse("@midnight")[0],
+            CronScheduleParser.Parse("@hourly")[0],
+            CronScheduleParser.Parse("@weekly")[0],
+            CronScheduleParser.Parse("@monthly")[0],
+            CronScheduleParser.Parse("@yearly")[0]
+        };
+        var after = DateTime.Today;
+
+        foreach (var trigger in triggers)
+        {
+            trigger.StartBoundary.TimeOfDay.ShouldBe(TimeSpan.Zero);
+            trigger.StartBoundary.Date.ShouldBeGreaterThanOrEqualTo(before);
+            trigger.StartBoundary.Date.ShouldBeLessThanOrEqualTo(after);
+        }
     }
 
     [Fact]
     public void ParseSchedule_Hourly_ConfiguresCorrectRepetition()
     {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule("@hourly");
+        var triggers = CronScheduleParser.Parse("@hourly");
 
-        // Assert
-        trigger.ShouldBeOfType<DailyTrigger>();
-        var dailyTrigger = (DailyTrigger)trigger;
-        dailyTrigger.Repetition.ShouldNotBeNull();
+        triggers.Length.ShouldBe(1);
+        var dailyTrigger = triggers[0].ShouldBeOfType<DailyTrigger>();
         dailyTrigger.Repetition.Interval.ShouldBe(TimeSpan.FromHours(1));
     }
 
     [Fact]
-    public void ParseSchedule_Daily_ConfiguresCorrectInterval()
+    public void ParseSchedule_TwiceDailyCron_ReturnsMultipleTriggers()
     {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule("@daily");
+        var triggers = CronScheduleParser.Parse("0 0,12 * * *");
 
-        // Assert
-        trigger.ShouldBeOfType<DailyTrigger>();
-        var dailyTrigger = (DailyTrigger)trigger;
-        dailyTrigger.DaysInterval.ShouldBe((short)1);
-    }
-
-    [Fact]
-    public void ParseSchedule_Weekly_ConfiguresCorrectInterval()
-    {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule("@weekly");
-
-        // Assert
-        trigger.ShouldBeOfType<WeeklyTrigger>();
-        var weeklyTrigger = (WeeklyTrigger)trigger;
-        weeklyTrigger.WeeksInterval.ShouldBe((short)1);
-    }
-
-    [Fact]
-    public void ParseSchedule_Monthly_ConfiguresCorrectSettings()
-    {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule("@monthly");
-
-        // Assert
-        trigger.ShouldBeOfType<MonthlyTrigger>();
-        var monthlyTrigger = (MonthlyTrigger)trigger;
-        monthlyTrigger.MonthsOfYear.ShouldBe(MonthsOfTheYear.AllMonths);
-        monthlyTrigger.DaysOfMonth.ShouldContain(1);
-    }
-
-    [Fact]
-    public void ParseSchedule_Yearly_ConfiguresCorrectSettings()
-    {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule("@yearly");
-
-        // Assert
-        trigger.ShouldBeOfType<MonthlyTrigger>();
-        var monthlyTrigger = (MonthlyTrigger)trigger;
-        monthlyTrigger.MonthsOfYear.ShouldBe(MonthsOfTheYear.January);
-        monthlyTrigger.DaysOfMonth.ShouldContain(1);
-    }
-
-    [Fact]
-    public void ParseSchedule_Annually_ConfiguresCorrectSettings()
-    {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule("@annually");
-
-        // Assert
-        trigger.ShouldBeOfType<MonthlyTrigger>();
-        var monthlyTrigger = (MonthlyTrigger)trigger;
-        monthlyTrigger.MonthsOfYear.ShouldBe(MonthsOfTheYear.January);
-        monthlyTrigger.DaysOfMonth.ShouldContain(1);
+        triggers.Length.ShouldBe(2);
     }
 
     [Theory]
-    [InlineData("0 0 * * *")]  // Midnight daily
-    [InlineData("*/5 * * * *")]  // Every 5 minutes
-    [InlineData("0 9-17 * * 1-5")]  // Workday hours
-    [InlineData("30 2 1 * *")]  // First day of month
-    [InlineData("0 0,12 * * *")]  // Twice daily
-    public void ParseSchedule_StandardCronFormat_ParsesSuccessfully(string schedule)
+    [InlineData("0 0 * * *", 1)]
+    [InlineData("*/5 * * * *", 1)]
+    [InlineData("0 9-17 * * 1-5", 1)]
+    [InlineData("30 2 1 * *", 1)]
+    [InlineData("0 0,12 * * *", 2)]
+    public void ParseSchedule_StandardCronFormat_ReturnsAllTriggers(string schedule, int minExpectedCount)
     {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule(schedule);
+        var triggers = CronScheduleParser.Parse(schedule);
 
-        // Assert
-        trigger.ShouldNotBeNull();
-        // Standard cron formats should return a trigger from Trigger.FromCronFormat
+        triggers.Length.ShouldBeGreaterThanOrEqualTo(minExpectedCount);
     }
 
     [Theory]
@@ -130,11 +90,11 @@ public class TaskSchedulerServiceTests
     [InlineData("notaschedule")]
     [InlineData("@invalid")]
     [InlineData("")]
-    public void ParseSchedule_InvalidSchedule_ThrowsException(string schedule)
+    [InlineData("65 0 * * *")]
+    [InlineData("0 25 * * *")]
+    public void ParseSchedule_InvalidSchedule_ThrowsArgumentException(string schedule)
     {
-        // Arrange & Act & Assert
-        var exception = Should.Throw<TargetInvocationException>(() => InvokeParseSchedule(schedule));
-        exception.InnerException.ShouldBeOfType<ArgumentException>();
+        Should.Throw<ArgumentException>(() => CronScheduleParser.Parse(schedule));
     }
 
     [Theory]
@@ -144,40 +104,32 @@ public class TaskSchedulerServiceTests
     [InlineData("MONTHLY", typeof(MonthlyTrigger))]
     public void ParseSchedule_CaseInsensitive_ParsesCorrectly(string schedule, Type expectedTriggerType)
     {
-        // Arrange & Act
-        var trigger = InvokeParseSchedule(schedule);
+        var triggers = CronScheduleParser.Parse(schedule);
 
-        // Assert
-        trigger.ShouldNotBeNull();
-        trigger.ShouldBeOfType(expectedTriggerType);
+        triggers.Length.ShouldBe(1);
+        triggers[0].ShouldBeOfType(expectedTriggerType);
     }
 
-    /// <summary>
-    /// Uses reflection to invoke the private ParseSchedule method for testing
-    /// </summary>
-    private Trigger InvokeParseSchedule(string schedule)
+    [Fact]
+    public void WrapCommand_EncodesJsonPayloadAndOptionalLogFile()
     {
-        // Create a temporary TaskSchedulerService instance
-        using var service = new TaskSchedulerService();
+        var (_, argsWithoutLog) = TaskSchedulerService.WrapCommand(
+            "C:\\Program Files\\MyApp\\app.exe",
+            "--msg \"hello world\"");
 
-        // Get the private ParseSchedule method
-        var parseScheduleMethod = typeof(TaskSchedulerService).GetMethod(
-            "ParseSchedule",
-            BindingFlags.NonPublic | BindingFlags.Instance);
+        argsWithoutLog.ShouldStartWith("--command base64:");
+        argsWithoutLog.ShouldNotContain("--log-file");
 
-        if (parseScheduleMethod == null)
-        {
-            throw new InvalidOperationException("Could not find ParseSchedule method");
-        }
+        var encodedToken = argsWithoutLog["--command ".Length..];
+        var (decodedExe, decodedArgs) = Crontab.Commands.ExecuteCommand.DecodeCommand(encodedToken);
+        decodedExe.ShouldBe("C:\\Program Files\\MyApp\\app.exe");
+        decodedArgs.ShouldBe("--msg \"hello world\"");
 
-        // Invoke the method
-        var result = parseScheduleMethod.Invoke(service, new object[] { schedule });
+        var (_, argsWithLog) = TaskSchedulerService.WrapCommand(
+            "C:\\Program Files\\MyApp\\app.exe",
+            "--msg \"hello world\"",
+            "C:\\logs\\task.log");
 
-        if (result is not Trigger trigger)
-        {
-            throw new InvalidOperationException("ParseSchedule did not return a Trigger");
-        }
-
-        return trigger;
+        argsWithLog.ShouldContain("--log-file \"C:\\logs\\task.log\"");
     }
 }

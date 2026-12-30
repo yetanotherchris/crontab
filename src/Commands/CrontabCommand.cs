@@ -1,4 +1,6 @@
 using System.CommandLine;
+using System.CommandLine.Invocation;
+using System.Security.Principal;
 using Spectre.Console;
 using Crontab.Services;
 
@@ -11,7 +13,11 @@ public class CrontabCommand
     private readonly ICredentialService _credentialService;
     private readonly ExecuteCommand _executeCommand;
 
-    public CrontabCommand(ITaskSchedulerService taskScheduler, ICrontabService crontabService, ICredentialService credentialService, ExecuteCommand executeCommand)
+    public CrontabCommand(
+        ITaskSchedulerService taskScheduler,
+        ICrontabService crontabService,
+        ICredentialService credentialService,
+        ExecuteCommand executeCommand)
     {
         _taskScheduler = taskScheduler;
         _crontabService = crontabService;
@@ -19,9 +25,9 @@ public class CrontabCommand
         _executeCommand = executeCommand;
     }
 
-    public Command CreateCommand()
+    public RootCommand CreateCommand()
     {
-        var crontabCommand = new Command("crontab", "Manage scheduled tasks using cron-style interface");
+        var crontabCommand = new RootCommand("Manage scheduled tasks using cron-style interface");
 
         var listOption = new Option<bool>(
             aliases: new[] { "--list", "-l" },
@@ -35,81 +41,109 @@ public class CrontabCommand
             aliases: new[] { "--remove", "-r" },
             description: "Remove all cron jobs");
 
+        var yesOption = new Option<bool>(
+            aliases: new[] { "--yes", "-y" },
+            description: "Skip confirmation prompts (used with -r)");
+
         var executeOption = new Option<string?>(
             aliases: new[] { "--command", "-c" },
-            description: "Execute a command with hidden window (internal use)");
+            description: "Execute a command with hidden window (internal use)")
+        {
+            IsHidden = true
+        };
 
         var logFileOption = new Option<string?>(
             aliases: new[] { "--log-file" },
-            description: "Log file path for command execution");
+            description: "Log file path for command execution")
+        {
+            IsHidden = true
+        };
 
         crontabCommand.AddOption(listOption);
         crontabCommand.AddOption(editOption);
         crontabCommand.AddOption(removeOption);
+        crontabCommand.AddOption(yesOption);
         crontabCommand.AddOption(executeOption);
         crontabCommand.AddOption(logFileOption);
 
-        crontabCommand.SetHandler((list, edit, remove, execute, logFile) =>
+        crontabCommand.SetHandler(async (InvocationContext context) =>
         {
-            // Handle execute option first (internal use by Task Scheduler)
+            var list = context.ParseResult.GetValueForOption(listOption);
+            var edit = context.ParseResult.GetValueForOption(editOption);
+            var remove = context.ParseResult.GetValueForOption(removeOption);
+            var yes = context.ParseResult.GetValueForOption(yesOption);
+            var execute = context.ParseResult.GetValueForOption(executeOption);
+            var logFile = context.ParseResult.GetValueForOption(logFileOption);
+
             if (!string.IsNullOrWhiteSpace(execute))
             {
-                _executeCommand.ExecuteTask(execute, logFile);
+                context.ExitCode = await _executeCommand.ExecuteTaskAsync(execute, logFile, cancellationToken: context.GetCancellationToken());
                 return;
             }
 
-            // Count how many options are set
-            var optionsSet = new[] { list, edit, remove }.Count(x => x);
+            if (yes && !remove)
+            {
+                AnsiConsole.MarkupLine("[red]Error: --yes (-y) can only be used with --remove (-r)[/]");
+                context.ExitCode = 2;
+                return;
+            }
+
+            var optionsSet = (list ? 1 : 0) + (edit ? 1 : 0) + (remove ? 1 : 0);
 
             if (optionsSet == 0)
             {
                 ShowHelp();
+                context.ExitCode = 0;
                 return;
             }
 
             if (optionsSet > 1)
             {
                 AnsiConsole.MarkupLine("[red]Error: Only one option can be specified at a time[/]");
+                context.ExitCode = 2;
                 return;
             }
 
             if (list)
             {
-                ExecuteList();
+                context.ExitCode = ExecuteList();
             }
             else if (edit)
             {
-                ExecuteEdit();
+                context.ExitCode = ExecuteEdit();
             }
             else if (remove)
             {
-                ExecuteRemove();
+                context.ExitCode = ExecuteRemove(yes);
             }
-        }, listOption, editOption, removeOption, executeOption, logFileOption);
+        });
 
         return crontabCommand;
     }
 
-    private void ShowHelp()
+    private static void ShowHelp()
     {
-        AnsiConsole.MarkupLine($"[bold yellow]{Markup.Escape("Usage: crontab [-l | -e | -r]")}[/]");
+        AnsiConsole.MarkupLine($"[bold yellow]{Markup.Escape("Usage: crontab [-l | -e | -r [-y]]")}[/]");
         AnsiConsole.MarkupLine("");
 
         AnsiConsole.MarkupLine("[bold]Options:[/]");
         AnsiConsole.MarkupLine("  [cyan]-l, --list[/]     List all cron jobs");
         AnsiConsole.MarkupLine("  [cyan]-e, --edit[/]     Edit crontab file");
         AnsiConsole.MarkupLine("  [cyan]-r, --remove[/]   Remove all cron jobs");
+        AnsiConsole.MarkupLine("  [cyan]-y, --yes[/]      Skip confirmation prompts (used with -r)");
         AnsiConsole.MarkupLine("");
 
         AnsiConsole.MarkupLine("[bold]Crontab Format:[/]");
         AnsiConsole.MarkupLine("");
-        Console.WriteLine("  * * * * * command");
+        Console.WriteLine("  * * * * * [@log] [@user] command [arguments...]");
         Console.WriteLine("  │ │ │ │ │");
         Console.WriteLine("  │ │ │ │ └─ day of week (0-7, 0 and 7 = Sunday)");
         Console.WriteLine("  │ │ │ └─── month (1-12)");
         Console.WriteLine("  │ │ └───── day of month (1-31)");
         Console.WriteLine("  │ └─────── hour (0-23)");
         Console.WriteLine("  └───────── minute (0-59)");
+        AnsiConsole.MarkupLine("");
+        AnsiConsole.MarkupLine("[bold]Shorthands:[/] [cyan]@reboot, @logon, @hourly, @daily, @midnight, @weekly, @monthly, @yearly, @annually[/]");
         AnsiConsole.MarkupLine("");
 
         AnsiConsole.MarkupLine("[bold]Keywords:[/]");
@@ -157,7 +191,7 @@ public class CrontabCommand
         AnsiConsole.MarkupLine($"[dim]{Markup.Escape("Run 'crontab -e' to edit your scheduled jobs")}[/]");
     }
 
-    private void ExecuteList()
+    internal int ExecuteList()
     {
         try
         {
@@ -166,17 +200,16 @@ public class CrontabCommand
             if (string.IsNullOrWhiteSpace(content))
             {
                 AnsiConsole.MarkupLine("[yellow]No crontab for current user[/]");
-                return;
+                return 0;
             }
 
-            // Display crontab content (like cron does - just raw output)
             var lines = content.Split('\n');
             foreach (var line in lines)
             {
-                var trimmed = Markup.Escape(line.TrimEnd());
+                var trimmed = line.TrimEnd();
                 if (string.IsNullOrWhiteSpace(trimmed) || trimmed.StartsWith('#'))
                 {
-                    AnsiConsole.MarkupLine($"[dim]{trimmed}[/]");
+                    AnsiConsole.MarkupLine($"[dim]{Markup.Escape(trimmed)}[/]");
                 }
                 else
                 {
@@ -184,7 +217,6 @@ public class CrontabCommand
                 }
             }
 
-            // Display task execution history
             var tasks = _taskScheduler.GetCronTasks().ToList();
             if (tasks.Any())
             {
@@ -227,33 +259,44 @@ public class CrontabCommand
 
                 AnsiConsole.Write(table);
             }
+
+            return 0;
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[red]Error reading crontab: {ex.Message}[/]");
+            AnsiConsole.MarkupLine($"[red]Error reading crontab: {Markup.Escape(ex.Message)}[/]");
+            return 1;
         }
     }
 
-    private void ExecuteEdit()
+    internal int ExecuteEdit()
     {
         try
         {
-            var username = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+            using var identity = WindowsIdentity.GetCurrent();
+            var username = identity.Name;
 
-            AnsiConsole.MarkupLine($"[dim]Opening editor for crontab file...[/]");
+            AnsiConsole.MarkupLine("[dim]Opening editor for crontab file...[/]");
 
             _crontabService.OpenEditor();
 
-            // Read crontab entries to see if we need to create tasks
-            var entries = _crontabService.ReadCrontab().ToList();
+            var parseResult = _crontabService.ParseCrontab();
+            if (parseResult.Errors.Count > 0)
+            {
+                AnsiConsole.MarkupLine("[red]Crontab contains invalid entries; Task Scheduler was not updated:[/]");
+                foreach (var error in parseResult.Errors)
+                {
+                    AnsiConsole.MarkupLine($"[red]  - {Markup.Escape(error)}[/]");
+                }
+                return 1;
+            }
 
-            // Check if any tasks require password (UseS4U = false means @user was specified)
+            var entries = parseResult.Entries;
             var requiresPassword = entries.Any(e => !e.UseS4U);
             string? password = null;
 
             if (requiresPassword)
             {
-                // Check if we have stored credentials
                 password = _credentialService.GetPassword(username);
                 if (password == null)
                 {
@@ -279,49 +322,64 @@ public class CrontabCommand
                 }
             }
 
-            if (entries.Any())
+            if (entries.Count > 0)
             {
                 AnsiConsole.WriteLine();
                 AnsiConsole.MarkupLine($"[yellow]Creating {entries.Count} scheduled task(s)...[/]");
                 AnsiConsole.MarkupLine($"[dim]Username: {Markup.Escape(username)}[/]");
             }
 
-            // Sync with Task Scheduler using stored credentials
+            var syncedCount = 0;
             AnsiConsole.Status()
                 .Start("Syncing crontab with Task Scheduler...", ctx =>
                 {
                     ctx.Spinner(Spinner.Known.Dots);
-                    _taskScheduler.SyncCrontab(entries, password);
+                    syncedCount = _taskScheduler.SyncCrontab(entries, password);
                 });
 
-            var cronTasks = _taskScheduler.GetCronTasks().ToList();
-
-            AnsiConsole.MarkupLine($"[green]✓ Crontab updated - {entries.Count} entries, {cronTasks.Count} tasks synchronized[/]");
+            AnsiConsole.MarkupLine($"[green]✓ Crontab updated - {entries.Count} entries, {syncedCount} tasks synchronized[/]");
+            return 0;
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[red]Error editing crontab: {ex.Message}[/]");
+            AnsiConsole.MarkupLine($"[red]Error editing crontab: {Markup.Escape(ex.Message)}[/]");
+            return 1;
         }
     }
 
-    private void ExecuteRemove()
+    internal int ExecuteRemove(bool skipConfirmation = false)
     {
         try
         {
             var entries = _crontabService.ReadCrontab().ToList();
 
-            if (!entries.Any())
+            if (entries.Count == 0)
             {
                 AnsiConsole.MarkupLine("[yellow]No crontab to remove[/]");
-                return;
+                return 0;
             }
 
-            // Confirm removal
-            var confirm = AnsiConsole.Confirm($"Remove crontab with {entries.Count} entries?");
+            bool confirm;
+            if (skipConfirmation)
+            {
+                confirm = true;
+            }
+            else if (Console.IsInputRedirected)
+            {
+                Console.Write($"Remove crontab with {entries.Count} entries? [y/n]: ");
+                var response = Console.ReadLine()?.Trim().TrimStart('\uFEFF');
+                confirm = string.Equals(response, "y", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(response, "yes", StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                confirm = AnsiConsole.Confirm($"Remove crontab with {entries.Count} entries?");
+            }
+
             if (!confirm)
             {
                 AnsiConsole.MarkupLine("[yellow]Removal cancelled[/]");
-                return;
+                return 0;
             }
 
             AnsiConsole.Status()
@@ -333,10 +391,12 @@ public class CrontabCommand
                 });
 
             AnsiConsole.MarkupLine("[green]✓ Crontab removed[/]");
+            return 0;
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[red]Error removing crontab: {ex.Message}[/]");
+            AnsiConsole.MarkupLine($"[red]Error removing crontab: {Markup.Escape(ex.Message)}[/]");
+            return 1;
         }
     }
 }

@@ -1,7 +1,6 @@
 using System.CommandLine;
 using System.CommandLine.Builder;
 using System.CommandLine.Parsing;
-using System.Diagnostics;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,32 +14,30 @@ class Program
 {
     static async Task<int> Main(string[] args)
     {
+        // Fast-path internal scheduled task execution to avoid DI, System.CommandLine,
+        // admin checks, and Task Scheduler COM initialization overhead on every job run.
+        if (TryExtractInternalCommandArgs(args, out var command, out var logFile))
+        {
+            return await new ExecuteCommand().ExecuteTaskAsync(command, logFile);
+        }
+
         // Enable UTF-8 encoding for emoji support
         Console.OutputEncoding = Encoding.UTF8;
 
-        // Check if running as administrator (required for S4U authentication which is now default)
+        // Check if running as administrator (required for S4U authentication which is default)
         if (!IsRunningAsAdministrator())
         {
-            // Only show warning if not running with internal --command flag (scheduled task execution)
-            if (!args.Contains("--command") && !args.Contains("-c"))
-            {
-                AnsiConsole.MarkupLine("[yellow]Warning: Not running as administrator[/]");
-                AnsiConsole.MarkupLine("[yellow]S4U authentication (default) requires administrator privileges.[/]");
-                AnsiConsole.MarkupLine("[dim]Please run this application as administrator, or use 'sudo crontab' if available.[/]");
-                AnsiConsole.WriteLine();
-            }
+            AnsiConsole.MarkupLine("[yellow]Warning: Not running as administrator[/]");
+            AnsiConsole.MarkupLine("[yellow]S4U authentication (default) requires administrator privileges.[/]");
+            AnsiConsole.MarkupLine("[dim]Please run this application as administrator, or use 'sudo crontab' if available.[/]");
+            AnsiConsole.WriteLine();
         }
 
-        var stopwatch = Stopwatch.StartNew();
+        using var serviceProvider = SetupIoC();
 
-        // Setup dependency injection
-        var serviceProvider = SetupIoC();
-
-        // Create crontab command (the main command with execute option integrated)
         var crontabCommand = serviceProvider.GetRequiredService<CrontabCommand>();
         var rootCommand = crontabCommand.CreateCommand();
 
-        // Build command line parser
         var parser = new CommandLineBuilder(rootCommand)
             .UseVersionOption()
             .UseHelp()
@@ -54,23 +51,57 @@ class Program
             .CancelOnProcessTermination()
             .Build();
 
-        var result = await parser.InvokeAsync(args);
+        return await parser.InvokeAsync(args);
+    }
 
-        stopwatch.Stop();
+    internal static bool TryExtractInternalCommandArgs(string[] args, out string command, out string? logFile)
+    {
+        command = string.Empty;
+        logFile = null;
 
-        return result;
+        for (int i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (arg.Equals("--command", StringComparison.OrdinalIgnoreCase) ||
+                arg.Equals("-c", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length)
+                {
+                    command = args[++i];
+                }
+            }
+            else if (arg.StartsWith("--command=", StringComparison.OrdinalIgnoreCase))
+            {
+                command = arg[10..];
+            }
+            else if (arg.StartsWith("-c=", StringComparison.OrdinalIgnoreCase))
+            {
+                command = arg[3..];
+            }
+            else if (arg.Equals("--log-file", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length)
+                {
+                    logFile = args[++i];
+                }
+            }
+            else if (arg.StartsWith("--log-file=", StringComparison.OrdinalIgnoreCase))
+            {
+                logFile = arg[11..];
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(command);
     }
 
     private static ServiceProvider SetupIoC()
     {
         var services = new ServiceCollection();
 
-        // Register services
         services.AddSingleton<ITaskSchedulerService, TaskSchedulerService>();
         services.AddSingleton<ICrontabService, CrontabService>();
         services.AddSingleton<ICredentialService, CredentialService>();
 
-        // Register command handlers
         services.AddSingleton<CrontabCommand>();
         services.AddSingleton<ExecuteCommand>();
 
@@ -87,7 +118,6 @@ class Program
         }
         catch
         {
-            // If we can't determine, assume not admin
             return false;
         }
     }
