@@ -1,19 +1,19 @@
 {
-  "homepage": "https://github.com/yetanotherchris/crontab",
-  "description": "A command line tool that brings Unix crontab functionality to Windows Task Scheduler",
-  "version": "0.91.0",
   "license": "MIT License",
+  "description": "A command line tool that brings Unix crontab functionality to Windows Task Scheduler",
+  "version": "1.0.0",
   "architecture": {
     "64bit": {
-      "hash": "419D4FD06C6D4DA6C90ECEFA84B70BCF11C3B2AD0533CB3E0444896003B24477",
+      "hash": "61198BF591C1E685AC10AA3832AA0098A2AA18FB3E6AD6123DF9BF5D109DD278",
+      "pre_install": [
+        "Rename-Item \"$dir\\crontab-v1.0.0-win-x64.exe\" \"crontab.exe\""
+      ],
       "bin": [
         "crontab.exe"
       ],
-      "pre_install": [
-        "Rename-Item \"$dir\\crontab-v0.91.0-win-x64.exe\" \"crontab.exe\""
-      ],
       "extract_dir": "",
-      "url": "https://github.com/yetanotherchris/crontab/releases/download/v0.91.0/crontab-v0.91.0-win-x64.exe"
+      "url": "https://github.com/yetanotherchris/crontab/releases/download/v1.0.0/crontab-v1.0.0-win-x64.exe"
     }
-  }
+  },
+  "homepage": "https://github.com/yetanotherchris/crontab"
 }
