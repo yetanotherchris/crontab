@@ -38,9 +38,9 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
             var svc = _taskService.Value;
             if (!_initialized)
             {
-                _initialized = true;
                 EnsureCrontabFolder(svc);
                 Directory.CreateDirectory(_logsDirectory);
+                _initialized = true;
             }
 
             return svc;
@@ -72,7 +72,7 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
         string? password = null,
         bool useS4U = true)
     {
-        using var folder = Service.GetFolder(CrontabFolderPath);
+        using var folder = GetRequiredCrontabFolder();
         using var identity = WindowsIdentity.GetCurrent();
         CreateTaskCore(folder, identity.Name, name, command, arguments, schedule, description, enableLogging, password, useS4U);
     }
@@ -131,14 +131,21 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
     public void DeleteTask(string name)
     {
         using var folder = Service.GetFolder(CrontabFolderPath);
-        DeleteTaskFromFolder(folder, name);
+        if (folder != null)
+        {
+            DeleteTaskFromFolder(folder, name);
+        }
+        else
+        {
+            Service.RootFolder.DeleteTask(name, false);
+        }
     }
 
     private void DeleteTaskFromFolder(TaskFolder folder, string name)
     {
         try
         {
-            folder.DeleteTask(name, false);
+            folder.DeleteTask(name, true);
         }
         catch (FileNotFoundException)
         {
@@ -148,9 +155,9 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
 
     public IEnumerable<TaskInfo> GetCronTasks()
     {
-        try
+        using var folder = Service.GetFolder(CrontabFolderPath);
+        if (folder != null)
         {
-            using var folder = Service.GetFolder(CrontabFolderPath);
             var tasks = new List<TaskInfo>();
 
             foreach (var task in folder.Tasks)
@@ -163,22 +170,20 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
 
             return tasks.OrderBy(t => t.Name);
         }
-        catch (FileNotFoundException)
+
+        var fallbackTasks = new List<TaskInfo>();
+        foreach (var task in Service.AllTasks)
         {
-            var tasks = new List<TaskInfo>();
-            foreach (var task in Service.AllTasks)
+            using (task)
             {
-                using (task)
+                if (task.Name.StartsWith("cron-", StringComparison.Ordinal))
                 {
-                    if (task.Name.StartsWith("cron-", StringComparison.Ordinal))
-                    {
-                        tasks.Add(MapToTaskInfo(task));
-                    }
+                    fallbackTasks.Add(MapToTaskInfo(task));
                 }
             }
-
-            return tasks.OrderBy(t => t.Name);
         }
+
+        return fallbackTasks.OrderBy(t => t.Name);
     }
 
     public int SyncCrontab(IEnumerable<CrontabEntry> entries, string? password = null)
@@ -192,7 +197,7 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
         }
 
         var errors = new List<string>();
-        using var folder = Service.GetFolder(CrontabFolderPath);
+        using var folder = GetRequiredCrontabFolder();
         using var identity = WindowsIdentity.GetCurrent();
         var username = identity.Name;
 
@@ -263,6 +268,10 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
     {
         var errors = new List<string>();
         using var folder = Service.GetFolder(CrontabFolderPath);
+        if (folder == null)
+        {
+            return;
+        }
 
         var taskNames = new List<string>();
         foreach (var task in folder.Tasks)
@@ -294,6 +303,18 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
     public void CreateFolder(string folderPath)
     {
         EnsureFolder(Service, folderPath);
+    }
+
+    private TaskFolder GetRequiredCrontabFolder()
+    {
+        var folder = Service.GetFolder(CrontabFolderPath);
+        if (folder == null)
+        {
+            throw new UnauthorizedAccessException(
+                $"Task Scheduler folder '{CrontabFolderPath}' does not exist and could not be created. Please run as administrator.");
+        }
+
+        return folder;
     }
 
     private static void EnsureCrontabFolder(TaskService svc)

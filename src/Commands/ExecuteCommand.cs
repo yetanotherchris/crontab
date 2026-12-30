@@ -10,7 +10,7 @@ namespace Crontab.Commands;
 public partial class ExecuteCommand
 {
     private const int SW_HIDE = 0;
-    private const long MaxLogFileBytes = 5 * 1024 * 1024; // 5 MB rotation threshold
+    private const long DefaultMaxLogFileBytes = 5 * 1024 * 1024; // 5 MB rotation threshold
 
     [LibraryImport("kernel32.dll")]
     private static partial IntPtr GetConsoleWindow();
@@ -19,7 +19,7 @@ public partial class ExecuteCommand
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-    public int ExecuteTask(string command, string? logFile, bool hideConsoleWindow = true)
+    public async Task<int> ExecuteTaskAsync(string command, string? logFile, bool hideConsoleWindow = true, CancellationToken cancellationToken = default)
     {
         if (hideConsoleWindow)
         {
@@ -40,10 +40,10 @@ public partial class ExecuteCommand
 
             if (!string.IsNullOrWhiteSpace(logFile))
             {
-                return ExecuteWithLogging(executable, arguments, logFile);
+                return await ExecuteWithLoggingAsync(executable, arguments, logFile, cancellationToken);
             }
 
-            return ExecuteHidden(executable, arguments);
+            return await ExecuteHiddenAsync(executable, arguments, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -52,7 +52,7 @@ public partial class ExecuteCommand
                 try
                 {
                     var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                    AppendToFile(logFile, $"[{timestamp}] Fatal error: {ex.Message}{Environment.NewLine}");
+                    await AppendToFileAsync(logFile, $"[{timestamp}] Fatal error: {ex.Message}{Environment.NewLine}", cancellationToken: cancellationToken);
                 }
                 catch
                 {
@@ -107,7 +107,7 @@ public partial class ExecuteCommand
         return $"base64:{base64}";
     }
 
-    private static int ExecuteWithLogging(string command, string? arguments, string logFile)
+    private static async Task<int> ExecuteWithLoggingAsync(string command, string? arguments, string logFile, CancellationToken cancellationToken)
     {
         var logBuilder = new StringBuilder();
         var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
@@ -127,15 +127,15 @@ public partial class ExecuteCommand
             if (process == null)
             {
                 logBuilder.AppendLine($"[{timestamp}] Error: Failed to start process");
-                AppendToFile(logFile, logBuilder.ToString());
+                await AppendToFileAsync(logFile, logBuilder.ToString(), cancellationToken: cancellationToken);
                 return 1;
             }
 
             // Read stdout and stderr concurrently to avoid pipe-buffer deadlock
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            var stderrTask = process.StandardError.ReadToEndAsync();
-            Task.WaitAll(stdoutTask, stderrTask);
-            process.WaitForExit();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            await Task.WhenAll(stdoutTask, stderrTask);
+            await process.WaitForExitAsync(cancellationToken);
 
             var output = stdoutTask.Result;
             var errorOutput = stderrTask.Result;
@@ -161,19 +161,19 @@ public partial class ExecuteCommand
             timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
             logBuilder.AppendLine($"[{timestamp}] Completed with exit code: {process.ExitCode}");
 
-            AppendToFile(logFile, logBuilder.ToString());
+            await AppendToFileAsync(logFile, logBuilder.ToString(), cancellationToken: cancellationToken);
             return process.ExitCode;
         }
         catch (Exception ex)
         {
             timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
             logBuilder.AppendLine($"[{timestamp}] Error: {ex.Message}");
-            AppendToFile(logFile, logBuilder.ToString());
+            await AppendToFileAsync(logFile, logBuilder.ToString(), cancellationToken: cancellationToken);
             return 1;
         }
     }
 
-    private static int ExecuteHidden(string command, string? arguments)
+    private static async Task<int> ExecuteHiddenAsync(string command, string? arguments, CancellationToken cancellationToken)
     {
         var psi = CreateProcessStartInfo(command, arguments);
 
@@ -183,11 +183,15 @@ public partial class ExecuteCommand
             return 1;
         }
 
-        process.WaitForExit();
+        await process.WaitForExitAsync(cancellationToken);
         return process.ExitCode;
     }
 
-    internal static void AppendToFile(string filePath, string content)
+    internal static async Task AppendToFileAsync(
+        string filePath,
+        string content,
+        long maxLogFileBytes = DefaultMaxLogFileBytes,
+        CancellationToken cancellationToken = default)
     {
         var directory = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(directory))
@@ -195,18 +199,18 @@ public partial class ExecuteCommand
             Directory.CreateDirectory(directory);
         }
 
-        // Rotate log if it exceeds MaxLogFileBytes
-        if (File.Exists(filePath) && new FileInfo(filePath).Length >= MaxLogFileBytes)
+        // Rotate log if it exceeds maxLogFileBytes (guarded against TOCTOU races)
+        try
         {
-            var backupPath = filePath + ".old";
-            try
+            var info = new FileInfo(filePath);
+            if (info.Exists && info.Length >= maxLogFileBytes)
             {
-                File.Move(filePath, backupPath, overwrite: true);
+                File.Move(filePath, filePath + ".old", overwrite: true);
             }
-            catch
-            {
-                // Ignore rotation contention; proceed with append
-            }
+        }
+        catch (IOException)
+        {
+            // Ignore rotation contention or concurrent move; proceed with append
         }
 
         const int maxRetries = 5;
@@ -214,14 +218,14 @@ public partial class ExecuteCommand
         {
             try
             {
-                using var stream = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-                using var writer = new StreamWriter(stream, Encoding.UTF8);
-                writer.Write(content);
+                await using var stream = new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 4096, useAsync: true);
+                await using var writer = new StreamWriter(stream, Encoding.UTF8);
+                await writer.WriteAsync(content.AsMemory(), cancellationToken);
                 return;
             }
             catch (IOException) when (attempt < maxRetries - 1)
             {
-                Thread.Sleep(50 * (attempt + 1));
+                await Task.Delay(50 * (attempt + 1), cancellationToken);
             }
         }
     }

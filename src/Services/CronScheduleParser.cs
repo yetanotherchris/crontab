@@ -19,7 +19,8 @@ public static class CronScheduleParser
         {
             try
             {
-                var triggers = Trigger.FromCronFormat(trimmed);
+                var normalized = string.Join(' ', parts);
+                var triggers = Trigger.FromCronFormat(normalized);
                 if (triggers.Length > 0)
                 {
                     return triggers;
@@ -84,7 +85,7 @@ public static class CronScheduleParser
                 {
                     new BootTrigger()
                 },
-                "logon" => new Trigger[]
+                "logon" or "@logon" => new Trigger[]
                 {
                     new LogonTrigger()
                 },

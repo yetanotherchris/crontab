@@ -129,4 +129,73 @@ public class CrontabCommandTests
         exitCode.ShouldBe(1);
         _crontabService.Verify(s => s.ClearCrontab(), Times.Never);
     }
+
+    [Fact]
+    public async Task Invoke_RemoveWithYesFlag_BindsAndRemoves()
+    {
+        _crontabService.Setup(s => s.ReadCrontab()).Returns(new[]
+        {
+            new CrontabEntry { TaskName = "cron-a-12345678", Schedule = "@daily", Command = "a.exe" }
+        });
+
+        var root = _command.CreateCommand();
+        var exitCode = await root.InvokeAsync(new[] { "-r", "-y" });
+
+        exitCode.ShouldBe(0);
+        _taskScheduler.Verify(s => s.RemoveAllCronTasks(), Times.Once);
+        _crontabService.Verify(s => s.ClearCrontab(), Times.Once);
+    }
+
+    [Fact]
+    public async Task Invoke_YesWithoutRemove_ReturnsExitCodeTwo()
+    {
+        var root = _command.CreateCommand();
+        var exitCode = await root.InvokeAsync(new[] { "-l", "-y" });
+
+        exitCode.ShouldBe(2);
+    }
+
+    [Fact]
+    public void ExecuteList_WithTasksContainingBrackets_RendersTableWithoutError()
+    {
+        _crontabService.Setup(s => s.GetCrontabContent()).Returns("0 9 * * * test.exe");
+        _taskScheduler.Setup(s => s.GetCronTasks()).Returns(new[]
+        {
+            new TaskInfo
+            {
+                Name = "cron-test-[1]-12345678",
+                State = "Ready",
+                LastRunTime = DateTime.MinValue,
+                NextRunTime = DateTime.Now.AddHours(1)
+            }
+        });
+
+        _command.ExecuteList().ShouldBe(0);
+    }
+
+    [Fact]
+    public void ExecuteEdit_UserEntryWithStoredPassword_PassesPasswordToSync()
+    {
+        var entries = new[]
+        {
+            new CrontabEntry
+            {
+                TaskName = "cron-net-12345678",
+                Schedule = "0 2 * * *",
+                Command = "robocopy.exe",
+                Arguments = "C:\\a \\\\server\\b",
+                UseS4U = false
+            }
+        };
+
+        _crontabService.Setup(s => s.ParseCrontab())
+            .Returns(new CrontabParseResult(entries, Array.Empty<string>()));
+        _credentialService.Setup(s => s.GetPassword(It.IsAny<string>())).Returns("secret-pass");
+        _taskScheduler.Setup(s => s.SyncCrontab(entries, "secret-pass")).Returns(1);
+
+        var exitCode = _command.ExecuteEdit();
+
+        exitCode.ShouldBe(0);
+        _taskScheduler.Verify(s => s.SyncCrontab(entries, "secret-pass"), Times.Once);
+    }
 }

@@ -21,6 +21,7 @@ public class TaskSchedulerServiceTests
     [InlineData("@annually", typeof(MonthlyTrigger))]
     [InlineData("@reboot", typeof(BootTrigger))]
     [InlineData("boot", typeof(BootTrigger))]
+    [InlineData("@logon", typeof(LogonTrigger))]
     [InlineData("logon", typeof(LogonTrigger))]
     public void ParseSchedule_SpecialSchedules_ReturnsCorrectTriggerType(string schedule, Type expectedTriggerType)
     {
@@ -33,14 +34,24 @@ public class TaskSchedulerServiceTests
     [Fact]
     public void ParseSchedule_Shorthands_UseMidnightStartBoundary()
     {
-        var today = DateTime.Today;
+        var before = DateTime.Today;
+        var triggers = new Trigger[]
+        {
+            CronScheduleParser.Parse("@daily")[0],
+            CronScheduleParser.Parse("@midnight")[0],
+            CronScheduleParser.Parse("@hourly")[0],
+            CronScheduleParser.Parse("@weekly")[0],
+            CronScheduleParser.Parse("@monthly")[0],
+            CronScheduleParser.Parse("@yearly")[0]
+        };
+        var after = DateTime.Today;
 
-        ((DailyTrigger)CronScheduleParser.Parse("@daily")[0]).StartBoundary.ShouldBe(today);
-        ((DailyTrigger)CronScheduleParser.Parse("@midnight")[0]).StartBoundary.ShouldBe(today);
-        ((DailyTrigger)CronScheduleParser.Parse("@hourly")[0]).StartBoundary.ShouldBe(today);
-        ((WeeklyTrigger)CronScheduleParser.Parse("@weekly")[0]).StartBoundary.ShouldBe(today);
-        ((MonthlyTrigger)CronScheduleParser.Parse("@monthly")[0]).StartBoundary.ShouldBe(today);
-        ((MonthlyTrigger)CronScheduleParser.Parse("@yearly")[0]).StartBoundary.ShouldBe(today);
+        foreach (var trigger in triggers)
+        {
+            trigger.StartBoundary.TimeOfDay.ShouldBe(TimeSpan.Zero);
+            trigger.StartBoundary.Date.ShouldBeGreaterThanOrEqualTo(before);
+            trigger.StartBoundary.Date.ShouldBeLessThanOrEqualTo(after);
+        }
     }
 
     [Fact]
@@ -108,6 +119,11 @@ public class TaskSchedulerServiceTests
 
         argsWithoutLog.ShouldStartWith("--command base64:");
         argsWithoutLog.ShouldNotContain("--log-file");
+
+        var encodedToken = argsWithoutLog["--command ".Length..];
+        var (decodedExe, decodedArgs) = Crontab.Commands.ExecuteCommand.DecodeCommand(encodedToken);
+        decodedExe.ShouldBe("C:\\Program Files\\MyApp\\app.exe");
+        decodedArgs.ShouldBe("--msg \"hello world\"");
 
         var (_, argsWithLog) = TaskSchedulerService.WrapCommand(
             "C:\\Program Files\\MyApp\\app.exe",

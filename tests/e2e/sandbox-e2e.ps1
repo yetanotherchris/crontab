@@ -7,6 +7,7 @@ $resultsFile = Join-Path $e2eRoot 'results.json'
 $doneFlag = Join-Path $e2eRoot 'done.flag'
 
 $tests = [System.Collections.Generic.List[object]]::new()
+$fatalError = $null
 
 function Log([string]$msg) {
     $line = "[$(Get-Date -Format 'HH:mm:ss')] $msg"
@@ -152,19 +153,21 @@ echo ARG1=%~1 > "$markerFile"
     }
 }
 catch {
-    Log "FATAL: $($_.Exception.Message)"
+    $fatalError = $_.Exception.Message
+    Log "FATAL: $fatalError"
 }
 finally {
     $passed = @($tests | Where-Object { $_.Passed }).Count
     $failed = @($tests | Where-Object { -not $_.Passed }).Count
     $summary = [pscustomobject]@{
-        Total  = $tests.Count
-        Passed = $passed
-        Failed = $failed
-        Tests  = $tests
+        Total      = $tests.Count
+        Passed     = $passed
+        Failed     = $failed
+        FatalError = $fatalError
+        Tests      = $tests
     }
     $summary | ConvertTo-Json -Depth 5 | Set-Content -Path $resultsFile -Encoding UTF8
-    Set-Content -Path $doneFlag -Value 'done' -Encoding ASCII
     Log "Finished: $passed/$($tests.Count) passed, $failed failed."
+    Set-Content -Path $doneFlag -Value 'done' -Encoding ASCII
     Start-Process -FilePath 'shutdown.exe' -ArgumentList '/s /t 2' -NoNewWindow
 }

@@ -146,16 +146,21 @@ public class CrontabServiceTests : IDisposable
             "# header comment",
             "0 9 * * * valid.exe --ok",
             "bad line with too few fields",
-            "0 0 * * * @log"
+            "0 0 * * * @log",
+            "65 0 * * * invalid-minute.exe",
+            "0 9 * * * valid.exe --ok"
         });
 
         var result = _service.ParseCrontab();
 
         result.Entries.Count.ShouldBe(1);
         result.Entries[0].Command.ShouldBe("valid.exe");
-        result.Errors.Count.ShouldBe(2);
+        result.Errors.Count.ShouldBe(4);
         result.Errors[0].ShouldContain("Line 3");
         result.Errors[1].ShouldContain("Line 4");
+        result.Errors[2].ShouldContain("Line 5");
+        result.Errors[3].ShouldContain("Line 6");
+        result.Errors[3].ShouldContain("duplicate");
     }
 
     [Fact]
@@ -219,13 +224,15 @@ public class CrontabServiceTests : IDisposable
     [Fact]
     public void GenerateTaskName_IsDeterministicAndSanitizesInvalidChars()
     {
-        var name1 = CrontabService.GenerateTaskName("0 9 * * *", "C:\\Program Files\\My App\\run.exe", "--a");
-        var name2 = CrontabService.GenerateTaskName("0 9 * * *", "C:\\Program Files\\My App\\run.exe", "--a");
-        var name3 = CrontabService.GenerateTaskName("0 10 * * *", "C:\\Program Files\\My App\\run.exe", "--a");
+        var name1 = CrontabService.GenerateTaskName("0 9 * * *", "C:\\Tools\\my script.bat", "--a");
+        var name2 = CrontabService.GenerateTaskName("0 9 * * *", "C:\\Tools\\my script.bat", "--a");
+        var name3 = CrontabService.GenerateTaskName("0 10 * * *", "C:\\Tools\\my script.bat", "--a");
+        var emptyFallback = CrontabService.GenerateTaskName("0 9 * * *", "   ", "");
 
         name1.ShouldBe(name2);
         name1.ShouldNotBe(name3);
-        name1.ShouldStartWith("cron-run-");
+        name1.ShouldStartWith("cron-my-script-");
         name1.IndexOfAny(Path.GetInvalidFileNameChars()).ShouldBe(-1);
+        emptyFallback.ShouldStartWith("cron-task-");
     }
 }

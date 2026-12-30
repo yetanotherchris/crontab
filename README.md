@@ -44,9 +44,10 @@ Opens your crontab file in an editor (`VISUAL`, `EDITOR`, or `notepad.exe`). Cha
 
 ```powershell
 crontab -r
+crontab -r -y   # skip confirmation prompt
 ```
 
-Prompts for confirmation, then removes all associated scheduled tasks and deletes your crontab file.
+Prompts for confirmation (unless `-y` / `--yes` is passed), then removes all associated scheduled tasks and deletes your crontab file.
 
 ## Crontab File Format
 
@@ -67,7 +68,7 @@ Special characters:
 - `n,m` - List (e.g., `1,15` = 1st and 15th)
 
 Shorthands:
-- `@reboot`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`
+- `@reboot`, `@logon`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`
 
 Keywords:
 - `@log` - Capture stdout/stderr to `%USERPROFILE%\.crontab\logs\<task>.log`

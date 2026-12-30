@@ -113,12 +113,18 @@ jobs:
           ./updatescoop.ps1 -Version $env:SEMVER
 
       - name: Commit and push scoop manifest
+        shell: pwsh
         env:
           SEMVER: ${{ needs.build.outputs.semVer }}
         run: |
           git add crontab.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --staged --quiet
-          if ($LASTEXITCODE -ne 0) {
+          if ($LASTEXITCODE -eq 1) {
             git commit -m "Update scoop manifest for v$env:SEMVER"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             git push origin main
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
           }

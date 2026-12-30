@@ -18,7 +18,7 @@ class Program
         // admin checks, and Task Scheduler COM initialization overhead on every job run.
         if (TryExtractInternalCommandArgs(args, out var command, out var logFile))
         {
-            return new ExecuteCommand().ExecuteTask(command, logFile);
+            return await new ExecuteCommand().ExecuteTaskAsync(command, logFile);
         }
 
         // Enable UTF-8 encoding for emoji support

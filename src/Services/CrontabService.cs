@@ -57,6 +57,7 @@ public class CrontabService : ICrontabService
         }
 
         var lineNumber = 0;
+        var seenTaskNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in File.ReadLines(_crontabPath))
         {
             lineNumber++;
@@ -73,7 +74,14 @@ public class CrontabService : ICrontabService
                 try
                 {
                     CronScheduleParser.Parse(entry.Schedule);
-                    entries.Add(entry);
+                    if (!seenTaskNames.Add(entry.TaskName))
+                    {
+                        errors.Add($"Line {lineNumber}: duplicate crontab entry '{trimmed}'");
+                    }
+                    else
+                    {
+                        entries.Add(entry);
+                    }
                 }
                 catch (ArgumentException ex)
                 {
@@ -199,7 +207,9 @@ public class CrontabService : ICrontabService
         }
 
         var editorSpec = GetEditor();
-        var (editorExe, editorArgs) = SplitExecutableAndArguments(editorSpec);
+        var (editorExe, editorArgs) = !editorSpec.StartsWith('"') && File.Exists(editorSpec)
+            ? (editorSpec, string.Empty)
+            : SplitExecutableAndArguments(editorSpec);
         var fullArgs = string.IsNullOrWhiteSpace(editorArgs)
             ? $"\"{_crontabPath}\""
             : $"{editorArgs} \"{_crontabPath}\"";
@@ -438,6 +448,7 @@ public class CrontabService : ICrontabService
 
     private static string SanitizeTaskNameSegment(string segment)
     {
+        segment = segment.Trim();
         if (string.IsNullOrEmpty(segment))
         {
             return string.Empty;

@@ -66,7 +66,7 @@ public class CrontabCommand
         crontabCommand.AddOption(executeOption);
         crontabCommand.AddOption(logFileOption);
 
-        crontabCommand.SetHandler((InvocationContext context) =>
+        crontabCommand.SetHandler(async (InvocationContext context) =>
         {
             var list = context.ParseResult.GetValueForOption(listOption);
             var edit = context.ParseResult.GetValueForOption(editOption);
@@ -77,7 +77,14 @@ public class CrontabCommand
 
             if (!string.IsNullOrWhiteSpace(execute))
             {
-                context.ExitCode = _executeCommand.ExecuteTask(execute, logFile);
+                context.ExitCode = await _executeCommand.ExecuteTaskAsync(execute, logFile, cancellationToken: context.GetCancellationToken());
+                return;
+            }
+
+            if (yes && !remove)
+            {
+                AnsiConsole.MarkupLine("[red]Error: --yes (-y) can only be used with --remove (-r)[/]");
+                context.ExitCode = 2;
                 return;
             }
 
@@ -116,24 +123,27 @@ public class CrontabCommand
 
     private static void ShowHelp()
     {
-        AnsiConsole.MarkupLine($"[bold yellow]{Markup.Escape("Usage: crontab [-l | -e | -r]")}[/]");
+        AnsiConsole.MarkupLine($"[bold yellow]{Markup.Escape("Usage: crontab [-l | -e | -r [-y]]")}[/]");
         AnsiConsole.MarkupLine("");
 
         AnsiConsole.MarkupLine("[bold]Options:[/]");
         AnsiConsole.MarkupLine("  [cyan]-l, --list[/]     List all cron jobs");
         AnsiConsole.MarkupLine("  [cyan]-e, --edit[/]     Edit crontab file");
         AnsiConsole.MarkupLine("  [cyan]-r, --remove[/]   Remove all cron jobs");
+        AnsiConsole.MarkupLine("  [cyan]-y, --yes[/]      Skip confirmation prompts (used with -r)");
         AnsiConsole.MarkupLine("");
 
         AnsiConsole.MarkupLine("[bold]Crontab Format:[/]");
         AnsiConsole.MarkupLine("");
-        Console.WriteLine("  * * * * * command");
+        Console.WriteLine("  * * * * * [@log] [@user] command [arguments...]");
         Console.WriteLine("  │ │ │ │ │");
         Console.WriteLine("  │ │ │ │ └─ day of week (0-7, 0 and 7 = Sunday)");
         Console.WriteLine("  │ │ │ └─── month (1-12)");
         Console.WriteLine("  │ │ └───── day of month (1-31)");
         Console.WriteLine("  │ └─────── hour (0-23)");
         Console.WriteLine("  └───────── minute (0-59)");
+        AnsiConsole.MarkupLine("");
+        AnsiConsole.MarkupLine("[bold]Shorthands:[/] [cyan]@reboot, @logon, @hourly, @daily, @midnight, @weekly, @monthly, @yearly, @annually[/]");
         AnsiConsole.MarkupLine("");
 
         AnsiConsole.MarkupLine("[bold]Keywords:[/]");

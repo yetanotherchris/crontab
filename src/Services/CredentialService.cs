@@ -12,6 +12,7 @@ public interface ICredentialService
 
 public class CredentialService : ICredentialService
 {
+    private const string LegacyTargetName = "Crontab_TaskScheduler";
     private const string TargetNamePrefix = "Crontab_TaskScheduler:";
 
     private static string GetTargetName(string username) => $"{TargetNamePrefix}{username}";
@@ -52,10 +53,38 @@ public class CredentialService : ICredentialService
 
     public string? GetPassword(string username)
     {
+        var password = ReadPasswordFromTarget(GetTargetName(username), username);
+        if (password != null)
+        {
+            return password;
+        }
+
+        // Seamless migration from legacy single-target credential
+        var legacyPassword = ReadPasswordFromTarget(LegacyTargetName, username);
+        if (legacyPassword != null)
+        {
+            try
+            {
+                StorePassword(username, legacyPassword);
+                CredDelete(LegacyTargetName, CRED_TYPE.GENERIC, 0);
+            }
+            catch
+            {
+                // Return the password even if migration fails
+            }
+
+            return legacyPassword;
+        }
+
+        return null;
+    }
+
+    private static string? ReadPasswordFromTarget(string targetName, string username)
+    {
         IntPtr credPtr = IntPtr.Zero;
         try
         {
-            if (CredRead(GetTargetName(username), CRED_TYPE.GENERIC, 0, out credPtr))
+            if (CredRead(targetName, CRED_TYPE.GENERIC, 0, out credPtr))
             {
                 var credential = Marshal.PtrToStructure<CREDENTIAL>(credPtr);
                 if (string.Equals(credential.UserName, username, StringComparison.OrdinalIgnoreCase) &&
@@ -77,7 +106,9 @@ public class CredentialService : ICredentialService
 
     public bool RemovePassword(string username)
     {
-        return CredDelete(GetTargetName(username), CRED_TYPE.GENERIC, 0);
+        var deletedPerUser = CredDelete(GetTargetName(username), CRED_TYPE.GENERIC, 0);
+        var deletedLegacy = CredDelete(LegacyTargetName, CRED_TYPE.GENERIC, 0);
+        return deletedPerUser || deletedLegacy;
     }
 
     public bool HasStoredPassword(string username)
@@ -116,8 +147,8 @@ public class CredentialService : ICredentialService
         CRED_TYPE type,
         int reservedFlag);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool CredFree(IntPtr buffer);
+    [DllImport("advapi32.dll")]
+    private static extern void CredFree(IntPtr buffer);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct CREDENTIAL
