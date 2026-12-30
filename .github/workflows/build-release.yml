@@ -32,7 +32,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Restore dependencies
         run: dotnet restore crontab.sln
@@ -50,7 +50,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: win-x64
-          path: src/bin/Release/net9.0/win-x64/publish/crontab.exe
+          path: src/bin/Release/net11.0/win-x64/publish/crontab.exe
 
   release:
     needs: build
