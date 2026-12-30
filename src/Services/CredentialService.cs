@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Crontab.Services;
 
@@ -7,20 +6,23 @@ public interface ICredentialService
 {
     void StorePassword(string username, string password);
     string? GetPassword(string username);
-    void RemovePassword();
-    bool HasStoredPassword();
+    bool RemovePassword(string username);
+    bool HasStoredPassword(string username);
 }
 
 public class CredentialService : ICredentialService
 {
-    private const string TargetName = "Crontab_TaskScheduler";
+    private const string TargetNamePrefix = "Crontab_TaskScheduler:";
+
+    private static string GetTargetName(string username) => $"{TargetNamePrefix}{username}";
 
     public void StorePassword(string username, string password)
     {
+        var targetName = GetTargetName(username);
         var credential = new CREDENTIAL
         {
             Type = CRED_TYPE.GENERIC,
-            TargetName = TargetName,
+            TargetName = targetName,
             UserName = username,
             CredentialBlob = Marshal.StringToCoTaskMemUni(password),
             CredentialBlobSize = (uint)(password.Length * 2), // Unicode = 2 bytes per char
@@ -53,10 +55,11 @@ public class CredentialService : ICredentialService
         IntPtr credPtr = IntPtr.Zero;
         try
         {
-            if (CredRead(TargetName, CRED_TYPE.GENERIC, 0, out credPtr))
+            if (CredRead(GetTargetName(username), CRED_TYPE.GENERIC, 0, out credPtr))
             {
                 var credential = Marshal.PtrToStructure<CREDENTIAL>(credPtr);
-                if (credential.CredentialBlobSize > 0)
+                if (string.Equals(credential.UserName, username, StringComparison.OrdinalIgnoreCase) &&
+                    credential.CredentialBlobSize > 0)
                 {
                     return Marshal.PtrToStringUni(credential.CredentialBlob, (int)credential.CredentialBlobSize / 2);
                 }
@@ -72,17 +75,17 @@ public class CredentialService : ICredentialService
         }
     }
 
-    public void RemovePassword()
+    public bool RemovePassword(string username)
     {
-        CredDelete(TargetName, CRED_TYPE.GENERIC, 0);
+        return CredDelete(GetTargetName(username), CRED_TYPE.GENERIC, 0);
     }
 
-    public bool HasStoredPassword()
+    public bool HasStoredPassword(string username)
     {
         IntPtr credPtr = IntPtr.Zero;
         try
         {
-            return CredRead(TargetName, CRED_TYPE.GENERIC, 0, out credPtr);
+            return CredRead(GetTargetName(username), CRED_TYPE.GENERIC, 0, out credPtr);
         }
         finally
         {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -7,6 +8,7 @@ public interface ICrontabService
 {
     string GetCrontabFilePath();
     IEnumerable<CrontabEntry> ReadCrontab();
+    CrontabParseResult ParseCrontab();
     void WriteCrontab(IEnumerable<CrontabEntry> entries);
     void ClearCrontab();
     string GetCrontabContent();
@@ -15,34 +17,51 @@ public interface ICrontabService
 
 public class CrontabService : ICrontabService
 {
-    private const string CrontabDirName = ".crontab";
-    private const string CrontabFileName = "crontab";
+    internal const string CrontabDirName = ".crontab";
+    internal const string CrontabFileName = "crontab";
     private readonly string _crontabPath;
 
     public CrontabService()
+        : this(GetDefaultCrontabPath())
     {
-        var homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var crontabDir = Path.Combine(homeDir, CrontabDirName);
-        _crontabPath = Path.Combine(crontabDir, CrontabFileName);
     }
+
+    public CrontabService(string crontabPath)
+    {
+        if (string.IsNullOrWhiteSpace(crontabPath))
+        {
+            throw new ArgumentException("Crontab path cannot be empty.", nameof(crontabPath));
+        }
+
+        _crontabPath = crontabPath;
+    }
+
+    public static string GetDefaultCrontabDirectory() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), CrontabDirName);
+
+    public static string GetDefaultCrontabPath() =>
+        Path.Combine(GetDefaultCrontabDirectory(), CrontabFileName);
 
     public string GetCrontabFilePath() => _crontabPath;
 
-    public IEnumerable<CrontabEntry> ReadCrontab()
+    public IEnumerable<CrontabEntry> ReadCrontab() => ParseCrontab().Entries;
+
+    public CrontabParseResult ParseCrontab()
     {
+        var entries = new List<CrontabEntry>();
+        var errors = new List<string>();
+
         if (!File.Exists(_crontabPath))
         {
-            return Enumerable.Empty<CrontabEntry>();
+            return new CrontabParseResult(entries, errors);
         }
 
-        var entries = new List<CrontabEntry>();
-        var lines = File.ReadAllLines(_crontabPath);
-
-        foreach (var line in lines)
+        var lineNumber = 0;
+        foreach (var line in File.ReadLines(_crontabPath))
         {
+            lineNumber++;
             var trimmed = line.Trim();
 
-            // Skip empty lines and comments
             if (string.IsNullOrWhiteSpace(trimmed) || trimmed.StartsWith('#'))
             {
                 continue;
@@ -51,40 +70,77 @@ public class CrontabService : ICrontabService
             var entry = ParseCrontabLine(trimmed);
             if (entry != null)
             {
-                entries.Add(entry);
+                try
+                {
+                    CronScheduleParser.Parse(entry.Schedule);
+                    entries.Add(entry);
+                }
+                catch (ArgumentException ex)
+                {
+                    errors.Add($"Line {lineNumber}: {ex.Message}");
+                }
+            }
+            else
+            {
+                errors.Add($"Line {lineNumber}: invalid crontab entry '{trimmed}'");
             }
         }
 
-        return entries;
+        return new CrontabParseResult(entries, errors);
     }
 
     public void WriteCrontab(IEnumerable<CrontabEntry> entries)
     {
+        var directory = Path.GetDirectoryName(_crontabPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         var lines = new List<string>
         {
             "# Crontab file for Windows Task Scheduler",
-            "# Format: minute hour day month day-of-week command [arguments...]",
+            "# Format: minute hour day month day-of-week [@log] [@user] command [arguments...]",
             "# Examples:",
             "#   0 9 * * * C:\\scripts\\backup.bat",
-            "#   */15 * * * * powershell.exe -File C:\\scripts\\check.ps1",
+            "#   */15 * * * * @log powershell.exe -File C:\\scripts\\check.ps1",
             ""
         };
 
         foreach (var entry in entries)
         {
-            lines.Add($"{entry.Schedule} {entry.Command} {entry.Arguments}".Trim());
-        }
+            var sb = new StringBuilder();
+            sb.Append(entry.Schedule);
 
-        // Remove read-only attribute if present
-        if (File.Exists(_crontabPath))
-        {
-            var attributes = File.GetAttributes(_crontabPath);
-            if ((attributes & FileAttributes.ReadOnly) == FileAttributes.ReadOnly)
+            if (entry.EnableLogging)
             {
-                File.SetAttributes(_crontabPath, attributes & ~FileAttributes.ReadOnly);
+                sb.Append(" @log");
             }
+
+            if (!entry.UseS4U)
+            {
+                sb.Append(" @user");
+            }
+
+            sb.Append(' ');
+            if (entry.Command.Contains(' ') && !entry.Command.StartsWith('"'))
+            {
+                sb.Append('"').Append(entry.Command).Append('"');
+            }
+            else
+            {
+                sb.Append(entry.Command);
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.Arguments))
+            {
+                sb.Append(' ').Append(entry.Arguments);
+            }
+
+            lines.Add(sb.ToString());
         }
 
+        ClearReadOnlyAttributeIfPresent();
         File.WriteAllLines(_crontabPath, lines);
     }
 
@@ -92,13 +148,7 @@ public class CrontabService : ICrontabService
     {
         if (File.Exists(_crontabPath))
         {
-            // Remove read-only attribute if present
-            var attributes = File.GetAttributes(_crontabPath);
-            if ((attributes & FileAttributes.ReadOnly) == FileAttributes.ReadOnly)
-            {
-                File.SetAttributes(_crontabPath, attributes & ~FileAttributes.ReadOnly);
-            }
-
+            ClearReadOnlyAttributeIfPresent();
             File.Delete(_crontabPath);
         }
     }
@@ -115,14 +165,12 @@ public class CrontabService : ICrontabService
 
     public void OpenEditor()
     {
-        // Ensure directory exists
         var directory = Path.GetDirectoryName(_crontabPath);
-        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+        if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        // Ensure file exists
         if (!File.Exists(_crontabPath))
         {
             try
@@ -138,135 +186,156 @@ public class CrontabService : ICrontabService
         }
         else
         {
-            // Remove read-only attribute if present
-            var attributes = File.GetAttributes(_crontabPath);
-            if ((attributes & FileAttributes.ReadOnly) == FileAttributes.ReadOnly)
+            try
             {
-                try
-                {
-                    File.SetAttributes(_crontabPath, attributes & ~FileAttributes.ReadOnly);
-                }
-                catch (UnauthorizedAccessException ex)
-                {
-                    throw new UnauthorizedAccessException(
-                        $"The crontab file at '{_crontabPath}' is read-only and cannot be modified. " +
-                        $"Please check file permissions.", ex);
-                }
+                ClearReadOnlyAttributeIfPresent();
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new UnauthorizedAccessException(
+                    $"The crontab file at '{_crontabPath}' is read-only and cannot be modified. " +
+                    $"Please check file permissions.", ex);
             }
         }
 
-        // Try to find a suitable editor
-        var editor = GetEditor();
+        var editorSpec = GetEditor();
+        var (editorExe, editorArgs) = SplitExecutableAndArguments(editorSpec);
+        var fullArgs = string.IsNullOrWhiteSpace(editorArgs)
+            ? $"\"{_crontabPath}\""
+            : $"{editorArgs} \"{_crontabPath}\"";
 
-        var processInfo = new System.Diagnostics.ProcessStartInfo
+        var processInfo = new ProcessStartInfo
         {
-            FileName = editor,
-            Arguments = $"\"{_crontabPath}\"",
+            FileName = editorExe,
+            Arguments = fullArgs,
             UseShellExecute = true
         };
 
-        var process = System.Diagnostics.Process.Start(processInfo);
+        using var process = Process.Start(processInfo);
         process?.WaitForExit();
     }
 
-    private string GetEditor()
+    private void ClearReadOnlyAttributeIfPresent()
     {
-        // Check for VISUAL environment variable (preferred)
+        if (!File.Exists(_crontabPath))
+        {
+            return;
+        }
+
+        var attributes = File.GetAttributes(_crontabPath);
+        if ((attributes & FileAttributes.ReadOnly) == FileAttributes.ReadOnly)
+        {
+            File.SetAttributes(_crontabPath, attributes & ~FileAttributes.ReadOnly);
+        }
+    }
+
+    private static string GetEditor()
+    {
         var editor = Environment.GetEnvironmentVariable("VISUAL");
         if (!string.IsNullOrWhiteSpace(editor))
         {
-            return editor;
+            return editor.Trim();
         }
 
-        // Check for EDITOR environment variable
         editor = Environment.GetEnvironmentVariable("EDITOR");
         if (!string.IsNullOrWhiteSpace(editor))
         {
-            return editor;
+            return editor.Trim();
         }
 
-        // Default to notepad
         return "notepad.exe";
     }
 
-    private CrontabEntry? ParseCrontabLine(string line)
+    internal static CrontabEntry? ParseCrontabLine(string line)
     {
-        // Split by whitespace, but preserve quoted strings
-        var parts = SplitCrontabLine(line);
-
-        if (parts.Length < 2)
+        if (string.IsNullOrWhiteSpace(line))
         {
-            return null; // Invalid format
+            return null;
         }
 
-        // Check if this is a special schedule (e.g., @hourly, @daily, etc.)
-        var isSpecialSchedule = parts[0].StartsWith('@');
+        var span = line.AsSpan().Trim();
+        if (span.IsEmpty || span[0] == '#')
+        {
+            return null;
+        }
 
         string schedule;
-        string command;
-        string arguments;
+        int pos = 0;
 
-        if (isSpecialSchedule)
+        if (span[0] == '@')
         {
-            // Special schedule: @hourly command [arguments...]
-            schedule = parts[0];
-            command = parts[1];
-            arguments = parts.Length > 2 ? string.Join(" ", parts.Skip(2)) : string.Empty;
+            if (!TryReadWhitespaceToken(span, ref pos, out var specialToken))
+            {
+                return null;
+            }
+
+            schedule = specialToken;
         }
         else
         {
-            // Standard cron format: minute hour day month day-of-week command [arguments...]
-            if (parts.Length < 6)
+            var fields = new string[5];
+            for (int i = 0; i < 5; i++)
             {
-                return null; // Invalid format for standard cron
+                if (!TryReadWhitespaceToken(span, ref pos, out var field))
+                {
+                    return null;
+                }
+
+                fields[i] = field;
             }
 
-            schedule = string.Join(" ", parts.Take(5));
-            command = parts[5];
-            arguments = parts.Length > 6 ? string.Join(" ", parts.Skip(6)) : string.Empty;
+            schedule = string.Join(' ', fields);
         }
 
-        // Check if command starts with @log or @user prefix
-        var enableLogging = false;
-        var useS4U = true;  // Default to S4U (no password, internet access, no authenticated network shares)
-
-        // Keep checking for @log and @user prefixes
-        var foundPrefix = true;
-        while (foundPrefix)
+        SkipWhitespace(span, ref pos);
+        if (pos >= span.Length)
         {
-            foundPrefix = false;
+            return null;
+        }
 
-            if (command.StartsWith("@log", StringComparison.OrdinalIgnoreCase))
+        // Parse optional standalone @log and @user keywords (exact token match, case-insensitive)
+        var enableLogging = false;
+        var useS4U = true;
+
+        while (pos < span.Length)
+        {
+            var savedPos = pos;
+            if (!TryReadWhitespaceToken(span, ref pos, out var token))
+            {
+                break;
+            }
+
+            if (token.Equals("@log", StringComparison.OrdinalIgnoreCase))
             {
                 enableLogging = true;
-                command = command.Substring(4).TrimStart();
-                foundPrefix = true;
-
-                // If command is now empty, it means @log was followed by a space and the actual command is in arguments
-                if (string.IsNullOrWhiteSpace(command) && !string.IsNullOrWhiteSpace(arguments))
-                {
-                    var argParts = arguments.Split(new[] { ' ' }, 2);
-                    command = argParts[0];
-                    arguments = argParts.Length > 1 ? argParts[1] : string.Empty;
-                }
+                SkipWhitespace(span, ref pos);
             }
-            else if (command.StartsWith("@user", StringComparison.OrdinalIgnoreCase))
+            else if (token.Equals("@user", StringComparison.OrdinalIgnoreCase))
             {
-                useS4U = false;  // Use password-based logon for full network access
-                command = command.Substring(5).TrimStart();
-                foundPrefix = true;
-
-                // If command is now empty, it means @user was followed by a space and the actual command is in arguments
-                if (string.IsNullOrWhiteSpace(command) && !string.IsNullOrWhiteSpace(arguments))
-                {
-                    var argParts = arguments.Split(new[] { ' ' }, 2);
-                    command = argParts[0];
-                    arguments = argParts.Length > 1 ? argParts[1] : string.Empty;
-                }
+                useS4U = false;
+                SkipWhitespace(span, ref pos);
+            }
+            else
+            {
+                // Not a keyword; rewind to parse executable + raw arguments
+                pos = savedPos;
+                break;
             }
         }
 
-        // Generate a unique task name based on the entry
+        if (pos >= span.Length)
+        {
+            return null; // No command after @log / @user
+        }
+
+        var commandTail = span[pos..].ToString();
+        var (command, arguments) = SplitExecutableAndArguments(commandTail);
+
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return null;
+        }
+
         var taskName = GenerateTaskName(schedule, command, arguments);
 
         return new CrontabEntry
@@ -281,54 +350,118 @@ public class CrontabService : ICrontabService
         };
     }
 
-    private string[] SplitCrontabLine(string line)
+    internal static (string Executable, string Arguments) SplitExecutableAndArguments(string commandLine)
     {
-        var parts = new List<string>();
-        var current = new StringBuilder();
-        var inQuotes = false;
-
-        for (int i = 0; i < line.Length; i++)
+        var trimmed = commandLine.Trim();
+        if (trimmed.Length == 0)
         {
-            var c = line[i];
+            return (string.Empty, string.Empty);
+        }
 
-            if (c == '"')
+        if (trimmed[0] == '"')
+        {
+            var closingQuote = trimmed.IndexOf('"', 1);
+            if (closingQuote > 0)
             {
-                inQuotes = !inQuotes;
+                var exe = trimmed.Substring(1, closingQuote - 1);
+                var args = closingQuote + 1 < trimmed.Length
+                    ? trimmed[(closingQuote + 1)..].TrimStart()
+                    : string.Empty;
+                return (exe, args);
             }
-            else if (char.IsWhiteSpace(c) && !inQuotes)
+
+            // Unmatched opening quote: treat rest as executable
+            return (trimmed[1..], string.Empty);
+        }
+
+        int splitIndex = -1;
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            if (char.IsWhiteSpace(trimmed[i]))
             {
-                if (current.Length > 0)
-                {
-                    parts.Add(current.ToString());
-                    current.Clear();
-                }
-            }
-            else
-            {
-                current.Append(c);
+                splitIndex = i;
+                break;
             }
         }
 
-        if (current.Length > 0)
+        if (splitIndex < 0)
         {
-            parts.Add(current.ToString());
+            return (trimmed, string.Empty);
         }
 
-        return parts.ToArray();
+        return (trimmed[..splitIndex], trimmed[(splitIndex + 1)..].TrimStart());
     }
 
-    private string GenerateTaskName(string schedule, string command, string arguments)
+    private static void SkipWhitespace(ReadOnlySpan<char> span, ref int pos)
     {
-        // Create a unique identifier based on the command content
-        var content = $"{schedule}|{command}|{arguments}";
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(content));
-        var hashString = Convert.ToHexString(hash).Substring(0, 8);
+        while (pos < span.Length && char.IsWhiteSpace(span[pos]))
+        {
+            pos++;
+        }
+    }
 
-        // Use a readable prefix with the hash
-        var commandName = Path.GetFileNameWithoutExtension(command);
-        return $"cron-{commandName}-{hashString}".Replace(" ", "-");
+    private static bool TryReadWhitespaceToken(ReadOnlySpan<char> span, ref int pos, out string token)
+    {
+        SkipWhitespace(span, ref pos);
+        if (pos >= span.Length)
+        {
+            token = string.Empty;
+            return false;
+        }
+
+        var start = pos;
+        while (pos < span.Length && !char.IsWhiteSpace(span[pos]))
+        {
+            pos++;
+        }
+
+        token = span[start..pos].ToString();
+        return true;
+    }
+
+    internal static string GenerateTaskName(string schedule, string command, string arguments)
+    {
+        var content = $"{schedule}|{command}|{arguments}";
+        Span<byte> hash = stackalloc byte[32];
+        var utf8Bytes = Encoding.UTF8.GetBytes(content);
+        SHA256.TryHashData(utf8Bytes, hash, out _);
+        var hashString = Convert.ToHexString(hash[..4]);
+
+        var commandName = SanitizeTaskNameSegment(Path.GetFileNameWithoutExtension(command));
+        if (string.IsNullOrEmpty(commandName))
+        {
+            commandName = "task";
+        }
+
+        return $"cron-{commandName}-{hashString}";
+    }
+
+    private static string SanitizeTaskNameSegment(string segment)
+    {
+        if (string.IsNullOrEmpty(segment))
+        {
+            return string.Empty;
+        }
+
+        var invalidChars = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(segment.Length);
+        foreach (var c in segment)
+        {
+            if (c == ' ')
+            {
+                sb.Append('-');
+            }
+            else if (Array.IndexOf(invalidChars, c) < 0)
+            {
+                sb.Append(c);
+            }
+        }
+
+        return sb.ToString();
     }
 }
+
+public record CrontabParseResult(IReadOnlyList<CrontabEntry> Entries, IReadOnlyList<string> Errors);
 
 public class CrontabEntry
 {

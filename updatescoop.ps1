@@ -1,15 +1,18 @@
 param(
     [Parameter(Mandatory = $true)]
+    [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z\.-]+)?$')]
     [string]
     $Version
 )
 
-# Look for the renamed Windows executable in the current directory
+$ErrorActionPreference = 'Stop'
+
+# Look for the renamed Windows executable in the repo/artifacts directory
 $searchPattern = "crontab-v$Version-win-x64.exe"
-$crontabFile = Get-ChildItem -Path $PSScriptRoot -Filter "crontab-v$Version-win-x64.exe" -Recurse | Select-Object -First 1
+$crontabFile = Get-ChildItem -Path $PSScriptRoot -Filter $searchPattern -Recurse | Select-Object -First 1
 
 if (-not $crontabFile) {
-    throw "Unable to locate $searchPattern in the current directory."
+    throw "Unable to locate $searchPattern under $PSScriptRoot."
 }
 
 $filePath = $crontabFile.FullName
@@ -33,5 +36,7 @@ $manifest = @{
     description = "A command line tool that brings Unix crontab functionality to Windows Task Scheduler"
 }
 
-Write-Output "Creating crontab.json for version $Version..."
-$manifest | ConvertTo-Json -Depth 5 | Out-File -FilePath "crontab.json" -Encoding utf8
+$manifestPath = Join-Path $PSScriptRoot "crontab.json"
+Write-Output "Creating $manifestPath for version $Version..."
+$json = $manifest | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($manifestPath, $json + "`n", [System.Text.UTF8Encoding]::new($false))
