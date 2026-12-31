@@ -38,7 +38,8 @@ jobs:
       - name: Display GitVersion outputs
         env:
           SEMVER: ${{ steps.gitversion.outputs.semVer }}
-        run: echo "SemVer: $env:SEMVER"
+        run: |
+          echo "SemVer: $env:SEMVER"
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
