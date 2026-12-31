@@ -7,7 +7,7 @@
 
 ## Local E2E Tests (Windows Sandbox Required)
 
-- **Windows Sandbox (`WindowsSandbox.exe`) is required to run the local E2E tests.**
+- **Windows Sandbox (`wsb.exe` or `WindowsSandbox.exe`) is required to run the local E2E tests.** `run-e2e.ps1` automatically prefers headless `wsb.exe` (via `wsb start`/`exec`/`stop`) when installed and falls back to `WindowsSandbox.exe`.
 - The E2E suite tests real Windows Task Scheduler registration (S4U logon, `\Crontab` folder, multi-trigger cron schedules, `Start-ScheduledTask` execution, `@log` capture, quoted paths with spaces, and `crontab -l` / `-e` / `-r` flows) inside an isolated Windows Sandbox VM so the host machine's Task Scheduler is never modified.
 - Run the E2E suite from the repository root:
   ```powershell

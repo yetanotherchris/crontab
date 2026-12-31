@@ -63,7 +63,7 @@ echo ARG1=%~1 > "$markerFile"
   echo # E2E test crontab
   echo 0 0,12 * * * cmd.exe /c echo twice-daily
   echo 0 9 * * * @log "$helperBat" "hello world"
-  echo @daily powershell.exe -NoProfile -Command "[System.DateTime]::Now"
+  echo @daily @catchup powershell.exe -NoProfile -Command "[System.DateTime]::Now"
 ) > "%~1"
 "@ | Set-Content -Path $validEditor -Encoding ASCII
 
@@ -97,10 +97,12 @@ echo ARG1=%~1 > "$markerFile"
         $twiceDaily = $tasks | Where-Object { $_.TaskName -like 'cron-cmd-*' } | Select-Object -First 1
         Assert-True ($null -ne $twiceDaily) "Expected cron-cmd-* task"
         Assert-True ($twiceDaily.Triggers.Count -eq 2) "Expected 2 triggers for '0 0,12 * * *', got $($twiceDaily.Triggers.Count)"
+        Assert-True (-not $twiceDaily.Settings.StartWhenAvailable) "Expected StartWhenAvailable=False when @catchup is omitted"
 
         $dailyTask = $tasks | Where-Object { $_.TaskName -like 'cron-powershell-*' } | Select-Object -First 1
         Assert-True ($null -ne $dailyTask) "Expected cron-powershell-* task"
         Assert-True ($dailyTask.Triggers[0].StartBoundary -match 'T00:00:00') "Expected @daily StartBoundary at midnight, got $($dailyTask.Triggers[0].StartBoundary)"
+        Assert-True ($dailyTask.Settings.StartWhenAvailable) "Expected StartWhenAvailable=True for @catchup task"
     }
 
     Run-Test 'List displays raw brackets without double-escaping and shows Task Execution History' {

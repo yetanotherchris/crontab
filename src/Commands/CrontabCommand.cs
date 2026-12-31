@@ -135,7 +135,7 @@ public class CrontabCommand
 
         AnsiConsole.MarkupLine("[bold]Crontab Format:[/]");
         AnsiConsole.MarkupLine("");
-        Console.WriteLine("  * * * * * [@log] [@user] command [arguments...]");
+        Console.WriteLine("  * * * * * [@log] [@user] [@catchup] command [arguments...]");
         Console.WriteLine("  │ │ │ │ │");
         Console.WriteLine("  │ │ │ │ └─ day of week (0-7, 0 and 7 = Sunday)");
         Console.WriteLine("  │ │ │ └─── month (1-12)");
@@ -154,7 +154,10 @@ public class CrontabCommand
         AnsiConsole.MarkupLine("            Enables access to: mapped drives, UNC paths, domain shares");
         AnsiConsole.MarkupLine("            Requires password stored in Windows Credential Manager");
         AnsiConsole.MarkupLine("");
-        AnsiConsole.MarkupLine("  [dim]Keywords can be combined: @log @user command[/]");
+        AnsiConsole.MarkupLine("  [cyan]@catchup[/] Run as soon as possible after a missed schedule");
+        AnsiConsole.MarkupLine("            Runs once shortly after boot/wake if the PC was off or asleep");
+        AnsiConsole.MarkupLine("");
+        AnsiConsole.MarkupLine("  [dim]Keywords can be combined in any order: @log @user @catchup command[/]");
         AnsiConsole.MarkupLine("");
         AnsiConsole.MarkupLine("[bold]Behavior:[/]");
         AnsiConsole.MarkupLine("  Tasks run whether user is logged in or not (non-interactive)");
@@ -188,6 +191,9 @@ public class CrontabCommand
         AnsiConsole.MarkupLine($"  [green]0 1 * * *[/] [cyan]@log @user[/] {Markup.Escape("xcopy C:\\data Z:\\backup\\ /E /Y")}");
         AnsiConsole.MarkupLine("");
 
+        AnsiConsole.MarkupLine("  [dim]# Daily backup that catches up if the PC was off at midnight[/]");
+        AnsiConsole.MarkupLine($"  [green]@daily[/] [cyan]@catchup[/] {Markup.Escape("C:\\scripts\\nightly-backup.bat")}");
+        AnsiConsole.MarkupLine("");
         AnsiConsole.MarkupLine($"[dim]{Markup.Escape("Run 'crontab -e' to edit your scheduled jobs")}[/]");
     }
 

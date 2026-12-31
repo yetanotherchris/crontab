@@ -6,10 +6,11 @@ A .NET 11 command-line tool that brings Unix `crontab` functionality to Windows 
 
 - Uses standard `crontab -l`, `crontab -e`, `crontab -r` commands
 - Supports standard 5-field cron expressions (`* * * * *`) and shorthand schedules (`@reboot`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`)
-- Optional `@log` keyword to capture stdout/stderr to `%USERPROFILE%\.crontab\logs\`
+- Optional `@log` keyword to capture stdout/stderr to `~\.crontab\logs\`
 - Optional `@user` keyword for password-based tasks that access authenticated network resources (mapped drives, UNC paths)
+- Optional `@catchup` keyword to run missed jobs as soon as possible after the PC wakes or boots (`StartWhenAvailable`)
 - File-based editing with automatic sync to Windows Task Scheduler (`\Crontab` folder)
-- Stores crontab at `%USERPROFILE%\.crontab\crontab`
+- Stores crontab at `~\.crontab\crontab`
 
 ## Installation
 
@@ -52,7 +53,7 @@ Prompts for confirmation (unless `-y` / `--yes` is passed), then removes all ass
 ## Crontab File Format
 
 ```
-* * * * * [@log] [@user] command [arguments...]
+* * * * * [@log] [@user] [@catchup] command [arguments...]
 │ │ │ │ │
 │ │ │ │ └─ day of week (0–7, 0 and 7 = Sunday)
 │ │ │ └─── month (1–12)
@@ -70,9 +71,10 @@ Special characters:
 Shorthands:
 - `@reboot`, `@logon`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`
 
-Keywords:
-- `@log` - Capture stdout/stderr to `%USERPROFILE%\.crontab\logs\<task>.log`
+Keywords (can be combined in any order before the command):
+- `@log` - Capture stdout/stderr to `~\.crontab\logs\<task>.log`
 - `@user` - Use password-based Task Scheduler logon (stored in Windows Credential Manager) for mapped drives and UNC shares
+- `@catchup` - Run the task as soon as possible after a scheduled start is missed (e.g., if the PC was powered off or asleep). Enables Windows Task Scheduler's `StartWhenAvailable` setting; multiple missed occurrences coalesce into a single catch-up run.
 
 Examples:
 ```cron
@@ -80,7 +82,7 @@ Examples:
 */15 * * * * @log powershell.exe -File C:\scripts\check.ps1
 0 0,12 * * * "C:\Program Files\MyApp\sync.exe" --mode "fast"
 0 2 * * * @log @user robocopy C:\important \\server\backups /MIR
-@daily C:\scripts\nightly.bat
+@daily @catchup C:\scripts\nightly.bat
 ```
 
 ## Development

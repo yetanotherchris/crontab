@@ -9,7 +9,7 @@ public interface ITaskSchedulerService
 {
     IEnumerable<TaskInfo> ListTasks();
     IEnumerable<TaskInfo> GetCronTasks();
-    void CreateTask(string name, string command, string arguments, string schedule, string? description = null, bool enableLogging = false, string? password = null, bool useS4U = true);
+    void CreateTask(string name, string command, string arguments, string schedule, string? description = null, bool enableLogging = false, string? password = null, bool useS4U = true, bool startWhenAvailable = false);
     void DeleteTask(string name);
     int SyncCrontab(IEnumerable<CrontabEntry> entries, string? password = null);
     void RemoveAllCronTasks();
@@ -70,11 +70,12 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
         string? description = null,
         bool enableLogging = false,
         string? password = null,
-        bool useS4U = true)
+        bool useS4U = true,
+        bool startWhenAvailable = false)
     {
         using var folder = GetRequiredCrontabFolder();
         using var identity = WindowsIdentity.GetCurrent();
-        CreateTaskCore(folder, identity.Name, name, command, arguments, schedule, description, enableLogging, password, useS4U);
+        CreateTaskCore(folder, identity.Name, name, command, arguments, schedule, description, enableLogging, password, useS4U, startWhenAvailable);
     }
 
     private void CreateTaskCore(
@@ -87,13 +88,14 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
         string? description,
         bool enableLogging,
         string? password,
-        bool useS4U)
+        bool useS4U,
+        bool startWhenAvailable)
     {
         using var taskDefinition = Service.NewTask();
         taskDefinition.RegistrationInfo.Description = description ?? $"Task created by crontab: {name}";
 
         taskDefinition.Settings.ExecutionTimeLimit = TimeSpan.Zero;
-        taskDefinition.Settings.StartWhenAvailable = false;
+        taskDefinition.Settings.StartWhenAvailable = startWhenAvailable;
         taskDefinition.Settings.DisallowStartIfOnBatteries = false;
         taskDefinition.Settings.StopIfGoingOnBatteries = false;
         taskDefinition.Settings.Hidden = true;
@@ -228,7 +230,8 @@ public class TaskSchedulerService : ITaskSchedulerService, IDisposable
                     $"Cron: {entry.Schedule} {entry.Command} {entry.Arguments}".Trim(),
                     entry.EnableLogging,
                     password,
-                    entry.UseS4U);
+                    entry.UseS4U,
+                    entry.StartWhenAvailable);
                 syncedCount++;
             }
             catch (Exception ex)

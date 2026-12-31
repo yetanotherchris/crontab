@@ -108,10 +108,11 @@ public class CrontabService : ICrontabService
         var lines = new List<string>
         {
             "# Crontab file for Windows Task Scheduler",
-            "# Format: minute hour day month day-of-week [@log] [@user] command [arguments...]",
+            "# Format: minute hour day month day-of-week [@log] [@user] [@catchup] command [arguments...]",
             "# Examples:",
             "#   0 9 * * * C:\\scripts\\backup.bat",
             "#   */15 * * * * @log powershell.exe -File C:\\scripts\\check.ps1",
+            "#   @daily @catchup C:\\scripts\\nightly.bat",
             ""
         };
 
@@ -128,6 +129,11 @@ public class CrontabService : ICrontabService
             if (!entry.UseS4U)
             {
                 sb.Append(" @user");
+            }
+
+            if (entry.StartWhenAvailable)
+            {
+                sb.Append(" @catchup");
             }
 
             sb.Append(' ');
@@ -303,9 +309,10 @@ public class CrontabService : ICrontabService
             return null;
         }
 
-        // Parse optional standalone @log and @user keywords (exact token match, case-insensitive)
+        // Parse optional standalone @log, @user, and @catchup keywords (exact token match, case-insensitive)
         var enableLogging = false;
         var useS4U = true;
+        var startWhenAvailable = false;
 
         while (pos < span.Length)
         {
@@ -325,6 +332,11 @@ public class CrontabService : ICrontabService
                 useS4U = false;
                 SkipWhitespace(span, ref pos);
             }
+            else if (token.Equals("@catchup", StringComparison.OrdinalIgnoreCase))
+            {
+                startWhenAvailable = true;
+                SkipWhitespace(span, ref pos);
+            }
             else
             {
                 // Not a keyword; rewind to parse executable + raw arguments
@@ -335,7 +347,7 @@ public class CrontabService : ICrontabService
 
         if (pos >= span.Length)
         {
-            return null; // No command after @log / @user
+            return null; // No command after keywords
         }
 
         var commandTail = span[pos..].ToString();
@@ -356,7 +368,8 @@ public class CrontabService : ICrontabService
             Arguments = arguments,
             OriginalLine = line,
             EnableLogging = enableLogging,
-            UseS4U = useS4U
+            UseS4U = useS4U,
+            StartWhenAvailable = startWhenAvailable
         };
     }
 
@@ -483,4 +496,5 @@ public class CrontabEntry
     public string OriginalLine { get; set; } = string.Empty;
     public bool EnableLogging { get; set; } = false;
     public bool UseS4U { get; set; } = true;  // Default to S4U (no password needed)
+    public bool StartWhenAvailable { get; set; } = false;
 }

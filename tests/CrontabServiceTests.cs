@@ -48,6 +48,7 @@ public class CrontabServiceTests : IDisposable
         entry.Arguments.ShouldBe("--full");
         entry.EnableLogging.ShouldBeFalse();
         entry.UseS4U.ShouldBeTrue();
+        entry.StartWhenAvailable.ShouldBeFalse();
         entry.TaskName.ShouldStartWith("cron-backup-");
     }
 
@@ -75,14 +76,17 @@ public class CrontabServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("0 3 * * * @log rclone sync C:\\data remote:s3", true, true, "rclone", "sync C:\\data remote:s3")]
-    [InlineData("0 2 * * * @user robocopy C:\\a \\\\server\\b /MIR", false, false, "robocopy", "C:\\a \\\\server\\b /MIR")]
-    [InlineData("0 1 * * * @log @user xcopy C:\\a Z:\\b /E", true, false, "xcopy", "C:\\a Z:\\b /E")]
-    [InlineData("0 1 * * * @USER @LOG \"C:\\Program Files\\Tool\\run.exe\" --flag \"val\"", true, false, "C:\\Program Files\\Tool\\run.exe", "--flag \"val\"")]
-    public void ParseCrontabLine_LogAndUserKeywords_ParsesCorrectly(
+    [InlineData("0 3 * * * @log rclone sync C:\\data remote:s3", true, true, false, "rclone", "sync C:\\data remote:s3")]
+    [InlineData("0 2 * * * @user robocopy C:\\a \\\\server\\b /MIR", false, false, false, "robocopy", "C:\\a \\\\server\\b /MIR")]
+    [InlineData("0 4 * * * @catchup C:\\scripts\\backup.bat --full", false, true, true, "C:\\scripts\\backup.bat", "--full")]
+    [InlineData("0 1 * * * @log @user xcopy C:\\a Z:\\b /E", true, false, false, "xcopy", "C:\\a Z:\\b /E")]
+    [InlineData("0 1 * * * @catchup @USER @LOG \"C:\\Program Files\\Tool\\run.exe\" --flag \"val\"", true, false, true, "C:\\Program Files\\Tool\\run.exe", "--flag \"val\"")]
+    [InlineData("@daily @CATCHUP @log C:\\scripts\\nightly.bat", true, true, true, "C:\\scripts\\nightly.bat", "")]
+    public void ParseCrontabLine_Keywords_ParsesCorrectly(
         string line,
         bool expectedLog,
         bool expectedS4U,
+        bool expectedCatchUp,
         string expectedCmd,
         string expectedArgs)
     {
@@ -91,12 +95,13 @@ public class CrontabServiceTests : IDisposable
         entry.ShouldNotBeNull();
         entry.EnableLogging.ShouldBe(expectedLog);
         entry.UseS4U.ShouldBe(expectedS4U);
+        entry.StartWhenAvailable.ShouldBe(expectedCatchUp);
         entry.Command.ShouldBe(expectedCmd);
         entry.Arguments.ShouldBe(expectedArgs);
     }
 
     [Fact]
-    public void ParseCrontabLine_CommandStartingWithAtLogOrAtUser_DoesNotFalseMatchKeyword()
+    public void ParseCrontabLine_CommandStartingWithKeywordPrefix_DoesNotFalseMatchKeyword()
     {
         var entry1 = CrontabService.ParseCrontabLine("0 0 * * * @logger.exe --verbose");
         entry1.ShouldNotBeNull();
@@ -109,6 +114,12 @@ public class CrontabServiceTests : IDisposable
         entry2.UseS4U.ShouldBeTrue();
         entry2.Command.ShouldBe("@userscript.bat");
         entry2.Arguments.ShouldBe("arg1");
+
+        var entry3 = CrontabService.ParseCrontabLine("0 0 * * * @catchup.exe --run");
+        entry3.ShouldNotBeNull();
+        entry3.StartWhenAvailable.ShouldBeFalse();
+        entry3.Command.ShouldBe("@catchup.exe");
+        entry3.Arguments.ShouldBe("--run");
     }
 
     [Theory]
@@ -131,6 +142,7 @@ public class CrontabServiceTests : IDisposable
     [InlineData("0 0 * * *")]
     [InlineData("0 0 * * * @log")]
     [InlineData("0 0 * * * @log @user")]
+    [InlineData("0 0 * * * @catchup")]
     [InlineData("@daily")]
     [InlineData("PATH=/usr/bin")]
     public void ParseCrontabLine_InvalidLines_ReturnsNull(string line)
@@ -174,7 +186,8 @@ public class CrontabServiceTests : IDisposable
                 Command = "C:\\Program Files\\MyApp\\app.exe",
                 Arguments = "--msg \"hello world\"",
                 EnableLogging = true,
-                UseS4U = false
+                UseS4U = false,
+                StartWhenAvailable = true
             },
             new CrontabEntry
             {
@@ -182,7 +195,8 @@ public class CrontabServiceTests : IDisposable
                 Command = "backup.bat",
                 Arguments = "",
                 EnableLogging = false,
-                UseS4U = true
+                UseS4U = true,
+                StartWhenAvailable = false
             }
         };
 
@@ -197,11 +211,13 @@ public class CrontabServiceTests : IDisposable
         result.Entries[0].Arguments.ShouldBe("--msg \"hello world\"");
         result.Entries[0].EnableLogging.ShouldBeTrue();
         result.Entries[0].UseS4U.ShouldBeFalse();
+        result.Entries[0].StartWhenAvailable.ShouldBeTrue();
 
         result.Entries[1].Schedule.ShouldBe("@daily");
         result.Entries[1].Command.ShouldBe("backup.bat");
         result.Entries[1].EnableLogging.ShouldBeFalse();
         result.Entries[1].UseS4U.ShouldBeTrue();
+        result.Entries[1].StartWhenAvailable.ShouldBeFalse();
     }
 
     [Fact]
